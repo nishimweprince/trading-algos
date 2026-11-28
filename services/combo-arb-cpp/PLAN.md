@@ -19,6 +19,7 @@ Status: plan only (2026-11-28). Nothing below has been built yet.
 | Polymarket side | **Paper only, on Contabo** (FR is geoblocked: `{"blocked":true,"country":"FR"}`). It moves to an unblocked **Dublin** host once the promotion gate in §11 passes. |
 | Kalshi side | Runs on **Hetzner Ashburn** for latency. **Paper from day one**, like Polymarket: within-Kalshi and cross-venue portfolios are simulated against Hetzner's live Kalshi books. Each layer goes live only after passing the §11 gate. |
 | Language | C++20 for everything that runs live. The LLM relation tool is an offline Python tool whose only output is a file (§6.6). |
+| LLM provider | OpenAI as proposer and both auditors. Jev (TypeSafe System One) is trialled at M8 as a veto-only check; it can reject a relation but never admit one (§6.6). |
 | Rollout | Both venues: record → paper → PREREG gate → live at the §9.1 caps (Polymarket on Dublin, Kalshi on Hetzner). |
 | Caps | §9.1 values confirmed by the owner (2026-11-28). |
 
@@ -335,17 +336,59 @@ Sports classes beyond soccer are enabled by family as their mapping is tested:
   8 cross-event and 3 same-event candidates per contract, plus groups of 3–12
   contracts (paper App. B.2.1). Exclude pairs inside the same negRisk group and pairs
   with no overlapping trading time.
-- **Proposer**: paper prompts (App. B.2.2) verbatim, with output schema
-  `{relation_type, evidence (exact substrings), rationale}`. Abstaining is allowed.
-- **Two independent auditors.** Each re-reads rules and dates and looks for a
-  counterexample. A relation is kept only if **both** agree on type and direction.
-  Default: Claude (`claude-opus-5-5`) as one auditor plus a second-vendor model
-  (to choose). Proposers: cheaper models.
+- **Providers (owner's choice, 2026-11-28): OpenAI first, with Jev considered.** The
+  tool talks to models through one small interface (`propose`, `audit`, `veto`), so
+  providers can be swapped by config.
+- **Proposer (OpenAI)**: a cheaper OpenAI model. It gets the paper's prompts
+  (App. B.2.2) verbatim and returns `{relation_type, evidence (exact substrings),
+  rationale}`. Abstaining is allowed. Called with structured JSON output and
+  temperature 0.
+- **Two auditors (OpenAI)**: two different OpenAI frontier models. The paper's own
+  OpenAI auditors (GPT-5.6 Sol, GPT-6 Astra) are the first candidates; check what the
+  account can use at M8. Each auditor runs **separately with no view of the other or
+  of the proposer's rationale**. It re-reads rules and dates, must state a concrete
+  counterexample world if it rejects, and returns type, direction and evidence. A
+  relation is kept only if **both** agree on type and direction.
+  - **Independence caveat**: the paper used auditors from two vendors. Two models from
+    one vendor are more likely to make the same mistake. Compensations:
+    - (1) the deterministic checks below;
+    - (2) the Jev veto, if it works;
+    - (3) a larger hand spot-check at M8: 100 relations instead of 50, with 0 invalid
+      required;
+    - (4) an L3b cap of $50 open capital until it has 60 settled days with no tripwire.
+- **Jev (TypeSafe System One): useful only as a veto, never to admit a relation.**
+  - **What Jev is**, from our `services/deriv-jev/jev.py` use: you send a structured
+    `state` and named `questions`. Jev returns a calibrated **probability** per
+    question (`noul`). Answers vary between calls, so we take the median of 3.
+  - **Why it can't admit**: admitting a relation needs certainty that it holds in
+    *every* allowed world, with quoted evidence. A probability that something is
+    "likely" is not that, and Jev returns no evidence strings.
+  - **How it can help**: for each relation both auditors accept, ask Jev about the
+    counterexample. For an implication A ⇒ B: "What is the probability that a world
+    allowed by these rules has A resolve YES and B resolve NO?" Exclusion and
+    partition get the same form of question. The state is both contracts' question,
+    rules text, dates and sources.
+  - **Rule**: if the median p is above `JEV_VETO_P` (default 0.02), the relation is
+    **rejected** and logged for review. A veto can only remove relations, which is
+    Type II and safe by Prop. 4. So Jev can lower risk but never add any.
+  - **Trial at M8**:
+    - Run Jev on 200 audited-and-hand-checked relations, plus 200 known-false
+      relations (the paper's rejected-proposal patterns and our own excised ones).
+    - Keep it in the pipeline only if it vetoes ≥ 80% of the false set and < 5% of
+      the true set.
+    - Otherwise drop it and keep OpenAI-only with the compensations above.
+    - Request and response formats follow `deriv-jev/jev.py`. Confirm against the
+      TypeSafe docs at M8; question types beyond `noul` are unverified.
+- **Deterministic checks before any model call**: same underlying, unit, source,
+  timezone and cutoff fields where they can be parsed. A pair whose parsed fields
+  conflict is rejected without a model call. That saves cost and catches the paper's
+  six-relation exhaustiveness failure class.
 - Every evidence string is checked to be a verbatim substring, and the rules hashes
   are recorded. A rules change voids the relation (§6.1).
 - **Budget**: run a 1,000-pair pilot first to measure cost per confirmed relation and
   the confirmation rate (paper: 42.7% pairwise, 4.9% multivariate), then size the
-  full run.
+  full run. Keys: `OPENAI_API_KEY`, and `JEV_API_KEY` (the same key deriv-jev uses).
+  Both are read from the tool's env file, never committed.
 - Output: `relations_llm.jsonl`, loaded by `cmb-catalog` as its own layer (L3b), with
   its own kill switch. It is never merged with L3a or L1, as in the paper.
 
@@ -729,7 +772,7 @@ the subscription ramp (§10.1) steps back one layer. ic-m8 is never starved.
 | M5 | Executors: `paper_sim` (both venues), `live_kalshi` and `live_poly` (built and tested, off), leg policy, risk, kill, journal, status pages, link | both venues paper on L1 and L2 soccer; live order code passes on Kalshi demo and the Polymarket signing check; kill tested end to end; first trade-tape calibration report |
 | M6 | L3a parsers (Polymarket text, Kalshi strikes), other L2 sports families; **PREREG frozen** | parser golden tests; tripwire tested by injecting a false relation in replay |
 | M7 | L4 cross-venue (sports moneyline and totals, crypto thresholds) plus rule-difference check; cross-venue paper through the link | 7 days of L4 paper windows recorded; rule-diff rejects logged with reasons |
-| M8 | `relations_llm` tool: pilot of 1k pairs → full run → L3b layer loaded | dual-audit agreement stats; spot-check of 50 admitted relations by hand finds 0 invalid |
+| M8 | `relations_llm` tool (OpenAI proposer + two OpenAI auditors), Jev veto trial, pilot of 1k pairs → full run → L3b layer loaded | dual-audit agreement stats; Jev trial decided by its rule (§6.6); spot-check of 100 admitted relations by hand finds 0 invalid |
 | M9 | Mint/convert path (simulated with measured Polygon latency), Kalshi collateral-return check, daily review and gate scripts | gate evaluation runs daily from the journal |
 | M10 | Phase L for passing layers (§12.4): Polymarket to Dublin, Kalshi flipped in place | 48 h of Dublin/Contabo paper agreement, then live at caps |
 
@@ -787,7 +830,7 @@ Rough effort: M0–M5 about 3 weeks; M6–M9 about 2–3 weeks. The paper gate t
    the paper), `secondsDelay` changes, API changes. Fees and holds are re-read hourly,
    and their changes are journaled.
 8. **Open questions for the owner**:
-   - Second auditor model and the LLM budget for M8.
+   - Which OpenAI models the account can use for the M8 auditors, and the LLM budget.
    - Kalshi demo key for M5 order-code tests.
    - Dublin host: reuse 34.244.47.208 or provision new, at M10.
    - Kalshi trading key and funding, at M10 (only for layers that pass).
