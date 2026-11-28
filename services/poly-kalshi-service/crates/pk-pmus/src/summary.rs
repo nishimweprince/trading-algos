@@ -21,9 +21,9 @@ fn price_label(lo: f64, hi: f64) -> String {
     format!("cost {:.2}–{:.2}", lo, hi.min(1.0))
 }
 
-/// The quick-exit pre-registration (README, epoch 7): the 2 s exit, settled
-/// fills needed, and the t it must reach.
-pub const EXIT_PRIMARY_MS: i64 = 2_000;
+/// The quick-exit pre-registration (README): settled fills needed at the
+/// primary delay (`PK_PU_EXIT_PRIMARY_MS`; epoch 7: 2 s, epoch 8: 10 s) and the
+/// t it must reach.
 pub const EXIT_NEED: usize = 300;
 pub const EXIT_T: f64 = 2.0;
 
@@ -67,6 +67,8 @@ pub struct Summary {
     /// Quick-exit study: probes and their settles (this epoch).
     exits: Vec<Value>,
     exit_settles: Vec<Value>,
+    /// The pre-registered exit delay.
+    exit_primary_ms: i64,
 }
 
 /// One settled shadow: predicted gap to Kalshi's mid (x), to its near side
@@ -150,9 +152,13 @@ fn us_hours(t_s: i64) -> bool {
 
 impl Summary {
     /// Every record already in the journal (oldest file first).
-    pub fn load(dir: &Path, epoch: &str, cal_epochs: &[String]) -> Self {
-        let mut s =
-            Summary { epoch: epoch.to_owned(), cal_epochs: cal_epochs.to_vec(), ..Summary::default() };
+    pub fn load(dir: &Path, epoch: &str, cal_epochs: &[String], exit_primary_ms: i64) -> Self {
+        let mut s = Summary {
+            epoch: epoch.to_owned(),
+            cal_epochs: cal_epochs.to_vec(),
+            exit_primary_ms,
+            ..Summary::default()
+        };
         let Ok(rd) = std::fs::read_dir(dir) else { return s };
         let mut files: Vec<_> = rd
             .filter_map(Result::ok)
@@ -553,7 +559,7 @@ impl Summary {
                        "sold_frac": if want > 0.0 { round(sold / want, 3) } else { Value::Null },
                        "n": ex["n"], "windows": ex["windows"], "exit_c": ex["net_c"], "exit_se": ex["se_c"], "exit_t": ex["t"],
                        "hold_c": hold["net_c"], "diff_c": diff["net_c"], "diff_se": diff["se_c"], "diff_t": diff["t"]});
-                if d == EXIT_PRIMARY_MS {
+                if d == self.exit_primary_ms {
                     let n = ex["n"].as_u64().unwrap_or(0) as usize;
                     let t = ex["t"].as_f64();
                     let m = ex["net_c"].as_f64();
@@ -813,7 +819,7 @@ mod tests {
 
     #[test]
     fn gap_calibration_pools_cal_epochs() {
-        let mut s = Summary::load(Path::new("/nonexistent"), "5", &["4".into(), "5".into()]);
+        let mut s = Summary::load(Path::new("/nonexistent"), "5", &["4".into(), "5".into()], 10_000);
         // Epoch 4 shadow: no x_cons, so the near side is half Kalshi's spread under the mid.
         s.ingest(&json!({"type": "pu_shadow", "epoch": "4", "asset": "BTC", "open": 0, "left": 700.0,
                          "edge": 0.06, "kalshi_spread": 0.02}));
@@ -895,7 +901,7 @@ mod tests {
 
     #[test]
     fn exit_study_pairs_exits_with_holding() {
-        let mut s = Summary { epoch: "7".into(), ..Summary::default() };
+        let mut s = Summary { epoch: "7".into(), exit_primary_ms: 2000, ..Summary::default() };
         for (id, open, sold, pnl, hold) in [(1, 0, 10.0, 0.3, -4.4), (2, 900, 6.0, 4.5, 4.2)] {
             s.ingest(&json!({"type": "pu_exit_probe", "epoch": "7", "id": id, "open": open, "delay_ms": 2000,
                              "shares": 10.0, "sold": sold}));

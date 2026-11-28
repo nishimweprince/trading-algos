@@ -611,7 +611,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         .pool_max_idle_per_host(8)
         .tcp_nodelay(true)
         .build()?;
-    let summary = Summary::load(&cfg.state_dir.join("journal"), &cfg.epoch, &cfg.cal_epochs);
+    let summary = Summary::load(&cfg.state_dir.join("journal"), &cfg.epoch, &cfg.cal_epochs, cfg.exit_primary_ms);
     let mut engine = Engine::new(cfg.clone(), persisted);
     for (x, r) in summary.cal_seed() {
         engine.cal.add(x, r);
