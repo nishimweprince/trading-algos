@@ -5,13 +5,20 @@ on Polymarket (international) and Kalshi, after Shi & Zhai, *Combinatorial
 Arbitrage in Prediction Markets* (arXiv 2610.23517). The design is in
 [PLAN.md](PLAN.md). This README covers what is built.
 
-**Status (2026-11-28): offline core and the paper side.** Relations (L1
-groups, L2 soccer score grid, void worlds), the detector (maximin LP/MILP with
-HiGHS, sizing over depth, windows), the paper executor (instant, delayed and
-delayed-50 fill models, leg policy), risk, the kill switch, the journal, the
-status endpoint and `cmb_replay`. Not built yet: venue fetchers and feeds (M1,
-M3), live order code, the host link, L3, L4, the LLM tool, and deploy units.
-Nothing here can place an order: any `CMB_MODE_*` other than `paper` is refused.
+**Status (2026-11-28): ready for paper deployment.** Everything a paper run
+needs is built:
+
+- **Catalog:** fetchers (M1) and `cmb_catalog`.
+- **Relation layers:** L1, L2 (score grid), L3a (parsed), L3b (the LLM tool's
+  file) and L4 (cross-venue soccer).
+- **Live feeds:** the Polymarket market channel and Kalshi WS, plus the recorder.
+- **Paper apps:** `cmb_poly` and `cmb_kalshi`, which run the same engine as
+  `cmb_replay`.
+- **Host link** between Contabo and Hetzner over WireGuard.
+- **Tooling:** `cmb_check`, systemd units, the alert script and `deploy.sh`.
+
+Not built: live order code (by choice; any `CMB_MODE_*` other than `paper` is
+refused) and the PREREG review scripts.
 
 ## Build and test
 
@@ -22,6 +29,17 @@ HiGHS fetch).
 cmake --preset release && cmake --build --preset release && ctest --preset release
 cmake --preset asan && cmake --build --preset asan && ctest --preset asan
 ./build/release/cmb-bench          # per-block evaluation latency
+```
+
+## Run (paper)
+
+See RUNBOOK.md for the host bring-up. On a host:
+
+```sh
+cmb_catalog --venue poly --dir /var/lib/cmb-poly/catalog --env /etc/cmb-poly.env   # also on timers
+cmb_check --env /etc/cmb-poly.env
+cmb_poly --env /etc/cmb-poly.env        # Contabo
+cmb_kalshi --env /etc/cmb-kalshi.env    # Hetzner
 ```
 
 ## Replay
@@ -50,10 +68,13 @@ include/cmb/  src/            (same tree)
   exec/     executor (modes), leg_policy, paper_sim, paper_replay
   risk/     limits (caps, stops, long lock, exposure), kill
   io/       journal, replay, status_http
-apps/       cmb_replay
+  venue/    catalog_fetch, poly_feed, kalshi_feed
+  app/      live (the paper runtime), link (Contabo↔Hetzner)
+apps/       cmb_poly, cmb_kalshi, cmb_catalog, cmb_check, cmb_replay
+deploy/     systemd units, cmb-alert.sh, deploy.sh, wireguard/, cloudflared/
 tests/      unit, golden and randomized tests; fixtures; bench_main
 config/     example env files
-tools/      fixture generator
+tools/      relations_llm (L3b, Python), fixture generator
 ```
 
 ## Conventions worth knowing

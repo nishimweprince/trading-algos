@@ -1,0 +1,22 @@
+# Catalog pull (incr) for one venue: instance = poly | kalshi (PLAN §6.1).
+# The app watches the catalog file and rebuilds its blocks when it changes.
+[Unit]
+Description=cmb catalog incr pull (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=cmb
+Group=cmb
+EnvironmentFile=/etc/cmb-%i.env
+ExecStart=/bin/sh -c 'exec /opt/cmb/bin/cmb_catalog --venue %i --incremental --env /etc/cmb-%i.env --dir "${CMB_CATALOG_DIR:-/var/lib/cmb-%i/catalog}"'
+ExecStopPost=-/opt/cmb/bin/cmb-alert.sh
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=50%
+TimeoutStartSec=30min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/cmb-%i

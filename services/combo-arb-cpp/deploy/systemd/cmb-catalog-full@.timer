@@ -1,0 +1,10 @@
+[Unit]
+Description=cmb catalog full pull every 3 h (%i)
+
+[Timer]
+OnCalendar=00/3:07
+OnBootSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

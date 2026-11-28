@@ -1,0 +1,28 @@
+# cmb-kalshi — paper detection and simulation for Kalshi on Hetzner Ashburn,
+# and the link server that fills cmb-poly's cross-venue Kalshi legs.
+[Unit]
+Description=cmb-kalshi (combinatorial arbitrage, PAPER)
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+User=cmb
+Group=cmb
+WorkingDirectory=/opt/cmb
+EnvironmentFile=/etc/cmb-kalshi.env
+ExecStart=/opt/cmb/bin/cmb_kalshi --env /etc/cmb-kalshi.env
+ExecStopPost=-/opt/cmb/bin/cmb-alert.sh
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+MemoryMax=3G
+LimitNOFILE=65536
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/cmb-kalshi
+
+[Install]
+WantedBy=multi-user.target

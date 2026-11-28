@@ -1,0 +1,13 @@
+# /etc/wireguard/wg0.conf on Contabo (cmb-poly, link client). No keys in git:
+# generate on the host (see README.md) and paste them in.
+[Interface]
+Address = 10.66.0.1/30
+ListenPort = 51820
+PrivateKey = <contabo private key>
+
+[Peer]
+# Hetzner Ashburn (cmb-kalshi, link server on 10.66.0.2:7091)
+PublicKey = <hetzner public key>
+Endpoint = 5.161.209.186:51820
+AllowedIPs = 10.66.0.2/32
+PersistentKeepalive = 25

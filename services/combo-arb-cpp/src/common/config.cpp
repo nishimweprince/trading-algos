@@ -28,8 +28,14 @@ bool Config::load_file(const std::string& path, std::string& error) {
     const auto eq = line.find('=');
     if (eq == std::string::npos) continue;
     std::string value = trim(line.substr(eq + 1));
-    if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') && value.back() == value.front())
-      value = value.substr(1, value.size() - 2);
+    if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'')) {
+      const auto close = value.find(value.front(), 1);
+      value = close == std::string::npos ? value.substr(1) : value.substr(1, close - 1);
+    } else if (const auto hash = value.find(" #"); hash != std::string::npos) {
+      value = trim(value.substr(0, hash));  // an inline comment after an unquoted value
+    } else if (value.size() > 0 && value[0] == '#') {
+      value.clear();
+    }
     values_[trim(line.substr(0, eq))] = value;
   }
   return true;

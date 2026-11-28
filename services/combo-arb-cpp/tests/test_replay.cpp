@@ -2,6 +2,7 @@
 #include <sstream>
 
 #include "check.hpp"
+#include "cmb/exec/executor.hpp"
 #include "cmb/io/replay.hpp"
 
 using namespace cmb;
@@ -58,4 +59,20 @@ CMB_TEST(config_env_file) {
   require_eq(c.str("CMB_MODE_L1_P"), std::string("paper"), "quoted, exported");
   require(c.flag("CMB_BRUTE_CHECK", false), "flag");
   require(io::detector_config(c).act.min_edge_usd == 0.5, "detector config reads it");
+  {
+    std::ofstream f(path);
+    f << "A=/var/lib/x          # inline comment\nB=\"quoted # kept\"  # comment\nC=   # only a comment\n";
+  }
+  Config d;
+  require(d.load_file(path, error), error);
+  require_eq(d.str("A"), std::string("/var/lib/x"), "inline comment stripped");
+  require_eq(d.str("B"), std::string("quoted # kept"), "quoted value keeps #");
+  require_eq(d.str("C", "default"), std::string(""), "comment-only value is empty");
+  // The shipped example files load with their inline comments.
+  Config ex;
+  require(ex.load_file(cmb::test::fixtures_dir() + "/../../config/cmb-poly.example.env", error), error);
+  require_eq(ex.str("CMB_VENUES"), std::string("P,K"), "example CMB_VENUES");
+  require_eq(ex.integer("CMB_STATUS_PORT", 0), 8096LL, "example status port");
+  exec::Modes modes;
+  require(exec::load_modes(ex, modes, error), "example modes all paper: " + error);
 }

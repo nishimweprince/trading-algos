@@ -1,0 +1,12 @@
+# /etc/wireguard/wg0.conf on Hetzner Ashburn (cmb-kalshi, link server).
+[Interface]
+Address = 10.66.0.2/30
+ListenPort = 51820
+PrivateKey = <hetzner private key>
+
+[Peer]
+# Contabo FR (cmb-poly). Later: the Dublin host replaces it (PLAN §12.4).
+PublicKey = <contabo public key>
+Endpoint = 89.117.53.76:51820
+AllowedIPs = 10.66.0.1/32
+PersistentKeepalive = 25

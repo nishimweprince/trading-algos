@@ -5,9 +5,9 @@ Combinatorial arbitrage across logically related prediction-market contracts on
 *Combinatorial Arbitrage in Prediction Markets*, arXiv 2610.23517v4 (25 Oct 2026),
 and written as a standalone C++20 application.
 
-Status (2026-11-28): **offline core and paper side built** (M0, M2 partly, M4,
-M5 paper side). See §16 for what exists, what changed from this plan, and what
-is next.
+Status (2026-11-28): **ready for paper deployment** on Contabo and Hetzner
+(M0–M8 built offline; live order code deferred). See §16 and §17 for what
+exists, what changed, and what remains.
 
 ---
 
@@ -890,3 +890,27 @@ container):
 
 **Next:** M1 fetchers and the M3 feeds and recorder, which make `cmb_replay`
 run on real recordings. Then M5-live order code against Kalshi demo.
+
+---
+
+## 17. Round 2 (2026-11-28): paper deployment
+
+Built, and measured against the live public APIs from the build session:
+
+| Area | State |
+|---|---|
+| M1 | `cmb_catalog` full and incremental. Polymarket: 147,530 open markets (1,476 keyset pages of 100, about 8 min), 4,569 negRisk groups (median 6), holds of 1 s on 96k markets. Kalshi: 20,778 events / 192,515 markets in 39 s. Fees come from Gamma `feeSchedule` (no `/fee-rate` calls) and Kalshi `fee_multiplier`. |
+| M2 | L2 on the real catalog: 3,799 matches and 71.9k members, 0 inadmissible. No-result, awarded-result and abandonment worlds are read from each market's rules (Polymarket team-win markets resolve "No" on cancellation and Draw resolves "Yes", not 50-50). |
+| M3 | Polymarket market channel (from captured frames) and Kalshi WS; recorder; LiveApp; ramp and CPU step-back. Live and replay journals are byte-identical. |
+| M5 | The link: HMAC hello, heartbeats, snapshots gating L4, cross-venue legs filled on the peer's book, kill propagation. `live_poly` and `live_kalshi` are still deferred. |
+| M6 | L3a: 56,942 relations in 14,364 blocks on the real catalog (transitive reduction). The tripwire is tested. |
+| M7 | L4 soccer: 196 fixture pairs, 176 blocks. **No guaranteed cross-venue position exists under Kalshi's fair-price cancellation and abandonment rule**, even at extreme prices, so the layer runs dark and says why. Crypto pairs are rejected because the indices differ. |
+| M8 | The `relations_llm` tool and the L3b loader. A real pilot needs the owner's OpenAI key and model choice. |
+
+Still open:
+- Kalshi `trade` and `market_lifecycle_v2` field names (verify on Hetzner with
+  a key).
+- Groups of 3–12 in the LLM candidates.
+- Team-name moneylines.
+- The paper's prompt text and numeric examples (arxiv.org was unreachable).
+- The review and PREREG scripts (M9), then phase L (M10).
