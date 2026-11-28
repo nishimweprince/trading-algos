@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sx-paper"
+version = "0.1.0"
+description = "SX Bet paper trading: maker-vs-taker traffic probe, then a guaranteed-at-entry scanner with Polymarket as the hedge venue"
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+  "httpx>=0.27,<1",
+  "numpy>=1.26",
+  "websockets>=13",
+]
+
+[project.scripts]
+sxp-probe-history = "sx_paper.probe.history:main"
+sxp-probe-live = "sx_paper.probe.live:main"
+sxp-probe-report = "sx_paper.probe.report:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3,<9",
+  "ruff>=0.8,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sx_paper"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff.lint.per-file-ignores]
+# The probe builds markdown tables from long f-strings; wrapping them hurts more than it helps.
+"src/sx_paper/probe/*.py" = ["E501"]
