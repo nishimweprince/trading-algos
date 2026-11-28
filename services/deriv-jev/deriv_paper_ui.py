@@ -1,5 +1,5 @@
 """Read-only dashboard for the Deriv paper trader (data/paper.db). Serves 127.0.0.1:PAPER_UI_PORT (default 8092)."""
-import datetime as dt, html, json, os, sqlite3, sys, time, threading, logging
+import datetime as dt, html, json, os, re, sqlite3, sys, time, threading, logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import rpyc
 
@@ -13,6 +13,18 @@ _ALL = ['jev'] + [g for g in GLABEL if g not in ('jev', 'wr70')] + ['wr70']
 GORDER = [g for g in _ALL if g not in RETIRED] + [g for g in _ALL if g in RETIRED]   # retired accounts last
 POLL = 10
 latest = {'error': 'Starting', 'ticks': {}}
+
+# Gains green, losses red (every dashboard): a cell or headline whose text is a signed,
+# non-zero number ("+1.20", "$-3.00", "-0.4R", "+2.1%") gets class pos or neg. Prices,
+# lots and counts are never signed, so they stay neutral; zero stays neutral.
+_SIGNED = re.compile(r'^\$?([+\-\u2212])\$?(\d[\d,]*(?:\.\d+)?)')
+
+
+def tone(text):
+    m = _SIGNED.match(str(text).strip())
+    if not m or float(m.group(2).replace(',', '')) == 0:
+        return ''
+    return ' class="pos"' if m.group(1) == '+' else ' class="neg"'
 
 
 def short(tag):
@@ -58,7 +70,7 @@ def table(headers, rows, empty):
     if not rows:
         return f'<p class="muted">{html.escape(empty)}</p>'
     labels = [html.escape(h, quote=True) for h in headers]
-    body = ''.join('<tr>' + ''.join(f'<td data-label="{l}">{html.escape(str(v))}</td>' for l, v in zip(labels, r)) + '</tr>' for r in rows)
+    body = ''.join('<tr>' + ''.join(f'<td data-label="{l}"{tone(v)}>{html.escape(str(v))}</td>' for l, v in zip(labels, r)) + '</tr>' for r in rows)
     return '<table><thead><tr>' + ''.join(f'<th scope="col">{l}</th>' for l in labels) + f'</tr></thead><tbody>{body}</tbody></table>'
 
 
@@ -91,7 +103,7 @@ def page():
                   + (f'<p class="muted">{html.escape(RETIRED[g])}. No new entries.</p>' if g in RETIRED else '')
                   + f'<p class="muted">Paper account · started at $100{since} · '
                   f'avg spread paid at entry {spr:.2f}</p>'
-                  + (f'<p class="muted">Backtest: {html.escape(GNOTE[g])}</p>' if GNOTE.get(g) else '') + '<dl>' + ''.join(f'<div><dt>{k}</dt><dd>{v}</dd></div>' for k, v in items) + '</dl></section>')
+                  + (f'<p class="muted">Backtest: {html.escape(GNOTE[g])}</p>' if GNOTE.get(g) else '') + '<dl>' + ''.join(f'<div><dt>{k}</dt><dd{tone(v)}>{v}</dd></div>' for k, v in items) + '</dl></section>')
     per = []
     for tag in TAGS:
         T = [t for t in trades if t[0] == tag]
@@ -130,8 +142,9 @@ def shell(active, sub, body):
 <meta name="color-scheme" content="light dark"><meta http-equiv="refresh" content="{POLL}"><title>Deriv Paper Trading</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;display=swap">
 <style>
-:root {{ color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959; background:var(--bg); color:var(--text); font:13px/1.55 "DM Sans",system-ui,sans-serif; }}
-@media (prefers-color-scheme:dark) {{ :root {{ --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; }} }}
+:root {{ color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959; --pos:#1a7f4b; --neg:#c62828; background:var(--bg); color:var(--text); font:13px/1.55 "DM Sans",system-ui,sans-serif; }}
+@media (prefers-color-scheme:dark) {{ :root {{ --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; --pos:#4cc38a; --neg:#ff6b6b; }} }}
+.pos {{ color:var(--pos); }} .neg {{ color:var(--neg); }}
 * {{ box-sizing:border-box; }} body {{ max-width:1120px; margin:auto; padding:clamp(18px,5vw,52px) clamp(14px,4vw,38px); }}
 h1,h2,p,dl,dd {{ margin:0; }} h1 {{ font-size:24px; line-height:1.2; font-weight:650; letter-spacing:-.045em; }}
 h2 {{ font-size:14px; font-weight:650; }} .muted,dt {{ color:var(--muted); font-size:12px; }} header p, section > p {{ margin-top:5px; }}
@@ -201,7 +214,7 @@ def trek_page():
         items = ([('Trades', f"{s['n']}"), ('Mean net', f"{s['mean']:+.3f} bp"), ('Daily t', f"{s['t']:+.2f}"), ('Win rate', f"{100 * s['hit']:.0f}%"),
                   ('Weeks positive', f"{s['wpos']}/{s['weeks']}"), ('P&L at min lot', f"${s['usd']:+,.2f}")] if s else [('Trades', '0')])
         return (f'<section class="summary"><h2>{html.escape(title)}</h2><p class="muted">{html.escape(note)}</p><dl>'
-                + ''.join(f'<div><dt>{k}</dt><dd>{v}</dd></div>' for k, v in items) + '</dl></section>')
+                + ''.join(f'<div><dt>{k}</dt><dd{tone(v)}>{v}</dd></div>' for k, v in items) + '</dl></section>')
     cards = card('Pooled', live, 'Counts toward the verdict')
     cards += ''.join(card(TREK_NAMES[k], [t for t in live if t[0] == k], f"sigma {float(st.get('sigma:' + k, 0)) * 1e4:.3f} bp per second") for k in TREK_NAMES)
     S = {k: trek_stats([(t[2], t[8], t[9]) for t in live if t[0] == k], sd, ed) for k in TREK_NAMES}
@@ -284,7 +297,7 @@ def lead_page(tab):
         items = ([('Trades', f"{s['n']}"), ('Mean net', f"{s['mean']:+.3f} bp"), ('Daily t', f"{s['t']:+.2f}"), ('Win rate', f"{100 * s['hit']:.0f}%"),
                   ('Weeks positive', f"{s['wpos']}/{s['weeks']}"), ('P&L at min lot', f"${s['usd']:+,.2f}")] if s else [('Trades', '0')])
         cards += (f'<section class="summary"><h2>{html.escape(label[k])}</h2><p class="muted">Counted from {TREK_START:%b %d}</p><dl>'
-                  + ''.join(f'<div><dt>{a}</dt><dd>{b}</dd></div>' for a, b in items) + '</dl></section>')
+                  + ''.join(f'<div><dt>{a}</dt><dd{tone(b)}>{b}</dd></div>' for a, b in items) + '</dl></section>')
     nowd = dt.datetime.now(dt.timezone.utc); P = stats[keys[0]]
     if nowd < TREK_START:
         verdict = f'Not started. Counting begins {TREK_START:%b %d %Y} 00:00 UTC; trades before then are warm-up.'

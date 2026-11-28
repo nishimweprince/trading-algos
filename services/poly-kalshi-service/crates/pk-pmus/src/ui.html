@@ -7,11 +7,12 @@
 <title>Polymarket US · Kalshi gap</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;display=swap">
 <style>
-:root { color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959;
+:root { color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959; --pos:#1a7f4b; --neg:#c62828;
   background:var(--bg); color:var(--text); font:13px/1.55 "DM Sans",system-ui,sans-serif; }
 @media (prefers-color-scheme:dark) {
-  :root { --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; }
+  :root { --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; --pos:#4cc38a; --neg:#ff6b6b; }
 }
+.pos { color:var(--pos); } .neg { color:var(--neg); }
 ::selection { background:var(--text); color:var(--bg); }
 * { box-sizing:border-box; }
 body { max-width:1120px; margin:auto; padding:clamp(18px,5vw,52px) clamp(14px,4vw,38px); }
@@ -82,6 +83,18 @@ const usd = (x) => num(x) ? (x > 0 ? "+" : x < 0 ? "-" : "+") + Math.abs(x).toFi
 const cents = (x) => num(x) ? (x > 0 ? "+" : x < 0 ? "-" : "+") + Math.abs(x).toFixed(2) + "¢" : "—";
 const pct = (x, d = 0) => num(x) ? (100 * x).toFixed(d) + "%" : "—";
 const fx = (x, d) => num(x) ? x.toFixed(d) : "—";
+// Gains green, losses red: after each render, a td or dd whose text is a signed,
+// non-zero number ("+1.20 USD", "-0.40¢", "+2.31") gets class pos or neg. Prices,
+// counts and ages are never signed, so they stay neutral; zero stays neutral.
+const SIGNED = /^\$?([+\-\u2212])\$?(\d[\d,]*(?:\.\d+)?)/;
+function tone(root = document) {
+  root.querySelectorAll("td, dd").forEach((e) => {
+    e.classList.remove("pos", "neg");
+    const m = SIGNED.exec(e.textContent.trim());
+    if (m && parseFloat(m[2].replace(/,/g, "")) !== 0) e.classList.add(m[1] === "+" ? "pos" : "neg");
+  });
+}
+const sg = (x, d) => num(x) ? (x > 0 ? "+" : "") + x.toFixed(d) : "—";
 const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const p2 = (n) => String(n).padStart(2, "0");
 const utc = (ms) => { const d = new Date(ms); return `${MON[d.getUTCMonth()]} ${d.getUTCDate()} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`; };
@@ -118,7 +131,7 @@ const ROWS = (first) => [
   { h: first, v: (r) => r.label },
   { h: "Positions", v: (r) => String(r.n) },
   { h: "Net per share", v: (r) => cents(r.net_c) },
-  { h: "t", v: (r) => fx(r.t, 2) },
+  { h: "t", v: (r) => sg(r.t, 2) },
   { h: "P&L", v: (r) => usd(r.pnl) },
 ];
 
@@ -204,8 +217,8 @@ function render(s) {
   pairs("results", [
     ["Net P&L after fees", usd(all.pnl)],
     ["Net per share", cents(all.net_c)],
-    ["Return per dollar", (s.all_usd || {}).net_c != null ? `${fx(s.all_usd.net_c, 2)}%` : "—"],
-    ["t (window-clustered)", fx(all.t, 2)],
+    ["Return per dollar", (s.all_usd || {}).net_c != null ? `${sg(s.all_usd.net_c, 2)}%` : "—"],
+    ["t (window-clustered)", sg(all.t, 2)],
   ]);
   $("today-note").textContent = `${k.decisions || 0} decisions in total · fill rate ${pct(k.fill_rate)}`;
   pairs("today", [
@@ -220,7 +233,7 @@ function render(s) {
     ["Settled", `${k.settled || 0} / ${g.settled.need}`],
     ["Days", `${fx(g.days.have, 1)} / ${g.days.need}`],
     ["US hours", `${g.us_hours.have || 0} / 30`],
-    ["Edge t", `${fx(all.t, 2)} / ${g.edge.need_t}`],
+    ["Edge t", `${sg(all.t, 2)} / ${g.edge.need_t}`],
     ["Kalshi same result", `${pct(g.agree.have, 2)} / 99%`],
   ]);
   const c = live.counters || {};
@@ -254,8 +267,8 @@ function render(s) {
   $("sizing").replaceChildren(table([
     { h: "Rule", v: (r) => RULE_NAMES[r.label] || r.label }, { h: "Positions", v: (r) => String(r.n) },
     { h: "Shares", v: (r) => fx(r.shares, 0) }, { h: "Risked", v: (r) => `${fx(r.risked, 2)} USD` },
-    { h: "P&L", v: (r) => usd(r.pnl) }, { h: "Return on risk", v: (r) => r.ret_pct != null ? `${fx(r.ret_pct, 1)}%` : "—" },
-    { h: "Worst drawdown", v: (r) => `${fx(r.max_dd, 2)} USD` }, { h: "t", v: (r) => fx(r.t, 2) },
+    { h: "P&L", v: (r) => usd(r.pnl) }, { h: "Return on risk", v: (r) => r.ret_pct != null ? `${sg(r.ret_pct, 1)}%` : "—" },
+    { h: "Worst drawdown", v: (r) => `${fx(r.max_dd, 2)} USD` }, { h: "t", v: (r) => sg(r.t, 2) },
   ], s.sizing || [], "No settled positions with sizing yet."));
   const LT = (live.latency || {});
   const q = (k, p) => (LT[k] || {})[p];
@@ -298,11 +311,11 @@ function render(s) {
     { h: "Delay", v: (r) => r.label }, { h: "Coin", v: (r) => r.asset }, { h: "Decisions", v: (r) => String(r.probes) },
     { h: "Any fill", v: (r) => pct(r.fill_rate) }, { h: "Shares filled", v: (r) => pct(r.share_fill) },
     { h: "Slippage", v: (r) => cents(r.slip_c) }, { h: "Settled", v: (r) => String(r.n) },
-    { h: "Net per share", v: (r) => cents(r.net_c) }, { h: "t", v: (r) => fx(r.t, 2) },
+    { h: "Net per share", v: (r) => cents(r.net_c) }, { h: "t", v: (r) => sg(r.t, 2) },
   ], s.delays || [], "No probed decisions yet."));
   $("min-edge").replaceChildren(table([
     { h: "Gaps", v: (r) => r.label }, { h: "Entries", v: (r) => String(r.n) },
-    { h: "Net per share", v: (r) => cents(r.net_c) }, { h: "t", v: (r) => fx(r.t, 2) },
+    { h: "Net per share", v: (r) => cents(r.net_c) }, { h: "t", v: (r) => sg(r.t, 2) },
   ], s.min_edge || [], "No shadow entries settled yet."));
   const ex = s.exits || {}, pr = ex.primary || {};
   $("exits-note").textContent = `After each fill the book is fetched ${(ex.rows || []).map((r) => r.label).join(", ") || "1, 2, 5, 10, 20 and 30 s"} later and the position walked into the bid (fee on both legs; any unsold remainder is held). Nothing is sold: every position is still held to settlement, so each row is paired with holding the same positions. Pre-registered: the ${fx((pr.delay_ms || 10000) / 1000, 0)} s exit nets more than 0 with t ≥ ${pr.need_t ?? 2} over ${pr.need ?? 300} settled fills — ${pr.have ?? 0} so far, ${pr.verdict || "collecting"}.`;
@@ -329,8 +342,8 @@ function render(s) {
   const PD = (lead) => [
     { h: lead, v: (r) => r.label }, { h: "Settled", v: (r) => String(r.n) }, { h: "Windows", v: (r) => String(r.windows ?? 0) },
     { h: "Cost", v: (r) => `${fx(r.cost, 2)} USD` }, { h: "Net per share", v: (r) => cents(r.net_c) },
-    { h: "Return per $", v: (r) => r.per_usd_pct != null ? `${fx(r.per_usd_pct, 1)}%` : "—" },
-    { h: "s.e.", v: (r) => r.per_usd_se != null ? `${fx(r.per_usd_se, 1)}%` : "—" }, { h: "t", v: (r) => fx(r.t_usd, 2) },
+    { h: "Return per $", v: (r) => r.per_usd_pct != null ? `${sg(r.per_usd_pct, 1)}%` : "—" },
+    { h: "s.e.", v: (r) => r.per_usd_se != null ? `${fx(r.per_usd_se, 1)}%` : "—" }, { h: "t", v: (r) => sg(r.t_usd, 2) },
   ];
   $("by-price").replaceChildren(table(PD("Cost per share"), s.by_price || [], "No settled positions yet."));
   $("gate-cmp").replaceChildren(table([...PD("Gate"), { h: "Avg cost", v: (r) => fx(r.avg_cost, 2) }],
@@ -344,6 +357,7 @@ function render(s) {
   $("gates24").replaceChildren(table([
     { h: "Last gate", v: (r) => GATE_NAMES[r.gate] || r.gate }, { h: "Windows", v: (r) => String(r.n) },
   ], s.gates_24h || [], "No windows closed yet."));
+  tone();
 }
 
 let last = null;

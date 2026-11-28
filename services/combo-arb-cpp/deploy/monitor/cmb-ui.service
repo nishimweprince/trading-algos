@@ -1,0 +1,20 @@
+[Unit]
+Description=cmb monitor (read-only): both hosts on 127.0.0.1:8098
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+User=cmb
+Group=cmb
+ExecStart=/usr/bin/python3 -I /opt/cmb/ui/cmb_ui.py
+Restart=always
+RestartSec=5
+MemoryMax=128M
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

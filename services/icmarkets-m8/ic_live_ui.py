@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import threading
@@ -24,6 +25,18 @@ TAGS = {'IC-B1000-M5-RS': 709001, 'IC-B1000-M5-TP1': 709002, 'IC-B1000-M5-TP2': 
 POLL_SECONDS = 10
 HISTORY_DAYS = 30
 latest = {'error': 'Waiting for MT5', 'broker': None, 'runner': {}, 'log': {}}
+
+# Gains green, losses red (every dashboard): a cell or headline whose text is a signed,
+# non-zero number ("+1.20", "$-3.00", "-0.4R", "+2.1%") gets class pos or neg. Prices,
+# lots and counts are never signed, so they stay neutral; zero stays neutral.
+_SIGNED = re.compile(r'^\$?([+\-\u2212])\$?(\d[\d,]*(?:\.\d+)?)')
+
+
+def tone(text):
+    m = _SIGNED.match(str(text).strip())
+    if not m or float(m.group(2).replace(',', '')) == 0:
+        return ''
+    return ' class="pos"' if m.group(1) == '+' else ' class="neg"'
 
 
 def env():
@@ -120,7 +133,7 @@ def table(headers, rows, empty):
     if not rows:
         return f'<p class="muted">{html.escape(empty)}</p>'
     labels = [html.escape(h, quote=True) for h in headers]
-    cells = ''.join('<tr>' + ''.join(f'<td data-label="{lab}">{html.escape(str(v))}</td>' for lab, v in zip(labels, row)) + '</tr>' for row in rows)
+    cells = ''.join('<tr>' + ''.join(f'<td data-label="{lab}"{tone(v)}>{html.escape(str(v))}</td>' for lab, v in zip(labels, row)) + '</tr>' for row in rows)
     heads = ''.join(f'<th scope="col">{lab}</th>' for lab in labels)
     return f'<table><thead><tr>{heads}</tr></thead><tbody>{cells}</tbody></table>'
 
@@ -142,14 +155,14 @@ def page(state):
         items = [('Balance', f"{b['balance']:,.2f} {cur}"), ('Equity', f"{b['equity']:,.2f} {cur}"),
                  ('Free margin', f"{b['free']:,.2f} {cur}"), (f'Net deal P&L · {HISTORY_DAYS} days', f"{b['realized']:+,.2f} {cur}"),
                  ('Open P&L', f"{b['floating']:+,.2f} {cur}")]
-        acct = ''.join(f'<div><dt>{html.escape(k)}</dt><dd>{html.escape(v)}</dd></div>' for k, v in items)
+        acct = ''.join(f'<div><dt>{html.escape(k)}</dt><dd{tone(v)}>{html.escape(v)}</dd></div>' for k, v in items)
     sections = (f'<section class="summary wide"><h2>Account {html.escape(str(b["login"])) if b else ""}</h2>'
                 f'<p class="muted">{html.escape(b["server"]) if b else ""} · {html.escape(run)}</p><dl>{acct}</dl></section>')
     cards = ''
     for m in (r.get('enabled') or []):
         t = b['by'][m] if b else None
         st = f"{t['trades']} closed · {t['wins']} won" if t else ''
-        vals = ''.join(f'<div><dt>{k}</dt><dd>{(f"{t[f]:+,.2f} {cur}") if t else "Unavailable"}</dd></div>'
+        vals = ''.join(f'<div><dt>{k}</dt><dd{tone(f"{t[f]:+.2f}") if t else ""}>{(f"{t[f]:+,.2f} {cur}") if t else "Unavailable"}</dd></div>'
                        for k, f in (('Net deal P&L', 'realized'), ('Open P&L', 'floating')))
         cards += f'<section class="summary"><h2>{html.escape(STRATEGIES[m])}</h2><p class="muted">{html.escape(st)}</p><dl>{vals}</dl></section>'
     sections = f'<div class="summaries">{sections}{cards}</div>'
@@ -192,9 +205,10 @@ def wrap(health, sections, active):
 <title>IC Markets Live</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;display=swap">
 <style>
-:root {{ color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959;
+:root {{ color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959; --pos:#1a7f4b; --neg:#c62828;
   background:var(--bg); color:var(--text); font:13px/1.55 "DM Sans",system-ui,sans-serif; }}
-@media (prefers-color-scheme:dark) {{ :root {{ --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; }} }}
+@media (prefers-color-scheme:dark) {{ :root {{ --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; --pos:#4cc38a; --neg:#ff6b6b; }} }}
+.pos {{ color:var(--pos); }} .neg {{ color:var(--neg); }}
 ::selection {{ background:var(--text); color:var(--bg); }}
 * {{ box-sizing:border-box; }}
 body {{ max-width:1120px; margin:auto; padding:clamp(18px,5vw,52px) clamp(14px,4vw,38px); }}
