@@ -63,10 +63,11 @@ Quote Book::quote() const noexcept {
 }
 
 bool Book::check_reported(std::optional<double> best_bid, std::optional<double> best_ask) noexcept {
-  const auto ours_bid = bids_.empty() ? std::optional<int>() : std::optional<int>(bids_.front().key);
-  const auto ours_ask = asks_.empty() ? std::optional<int>() : std::optional<int>(asks_.front().key);
-  const auto theirs_bid = best_bid ? std::optional<int>(px_key(*best_bid)) : std::optional<int>();
-  const auto theirs_ask = best_ask ? std::optional<int>(px_key(*best_ask)) : std::optional<int>();
+  // -1 stands for "no level" on either side.
+  const int ours_bid = bids_.empty() ? -1 : bids_.front().key;
+  const int ours_ask = asks_.empty() ? -1 : asks_.front().key;
+  const int theirs_bid = best_bid ? px_key(*best_bid) : -1;
+  const int theirs_ask = best_ask ? px_key(*best_ask) : -1;
   if (ours_bid == theirs_bid && ours_ask == theirs_ask) {
     ++agreements;
     return true;
