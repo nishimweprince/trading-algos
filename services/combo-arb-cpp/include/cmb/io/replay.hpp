@@ -80,7 +80,8 @@ class Replay {
   // The pure part of build (safe off the loop thread), and the swap-in.
   // `layers` filters blocks by layer name ("L1,L2,L3a,L3b,L4"; empty = all).
   static std::vector<rel::Block> build_blocks(std::vector<model::Contract>& contracts, const rel::TeamAliases& aliases,
-                                              const std::string& layers = "");
+                                              const std::string& layers = "", const std::string& l3b_file = "");
+  void set_l3b_file(std::string path) { l3b_file_ = std::move(path); }
   void install(std::vector<model::Contract> contracts, std::vector<rel::Block> blocks);
   [[nodiscard]] const std::vector<model::Contract>& catalog() const noexcept { return catalog_; }
 
@@ -120,6 +121,7 @@ class Replay {
   std::vector<model::Contract> catalog_;
   rel::TeamAliases aliases_;
   std::string layers_;
+  std::string l3b_file_;
   LatencyStats latency_;
   std::int64_t now_ = 0;
   std::int64_t batch_exch_ = -1;

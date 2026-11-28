@@ -9,6 +9,7 @@
 #include "cmb/rel/l1_groups.hpp"
 #include "cmb/rel/l2_sports.hpp"
 #include "cmb/rel/l3_parsers.hpp"
+#include "cmb/rel/l3_llm_load.hpp"
 #include "cmb/rel/l4_cross.hpp"
 
 namespace cmb::io {
@@ -198,7 +199,7 @@ void Replay::finish() {
 }
 
 std::vector<rel::Block> Replay::build_blocks(std::vector<model::Contract>& contracts, const rel::TeamAliases& aliases,
-                                            const std::string& layers) {
+                                            const std::string& layers, const std::string& l3b_file) {
   model::dedupe_latest(contracts);
   auto want = [&](rel::Layer l) {
     if (layers.empty()) return true;
@@ -220,11 +221,14 @@ std::vector<rel::Block> Replay::build_blocks(std::vector<model::Contract>& contr
     for (auto& b : rel::build_l3a(contracts)) blocks.push_back(std::move(b));
   if (want(rel::Layer::L4))
     for (auto& b : rel::build_l4(contracts, aliases)) blocks.push_back(std::move(b));
+  // L3b only when its layer is on and a relations file is configured (its own switch).
+  if (!l3b_file.empty() && want(rel::Layer::L3b))
+    for (auto& b : rel::build_l3b(l3b_file, contracts)) blocks.push_back(std::move(b));
   return blocks;
 }
 
 void Replay::build() {
-  auto blocks = build_blocks(catalog_, aliases_, layers_);
+  auto blocks = build_blocks(catalog_, aliases_, layers_, l3b_file_);
   install(std::move(catalog_), std::move(blocks));
 }
 

@@ -74,6 +74,7 @@ bool LiveApp::start(std::string& error) {
   fs::create_directories(state_dir_, ec);
   engine_ = std::make_unique<exec::PaperReplay>(cfg_, &journal_);  // throws on a live mode
   engine_->set_layers(layers_);
+  engine_->set_l3b_file(cfg_.str("CMB_L3B_FILE"));
   if (const auto aliases = cfg_.str("CMB_TEAM_ALIASES"); !aliases.empty()) {
     rel::TeamAliases al;
     if (!rel::load_team_aliases(aliases, al, error)) return false;
@@ -152,7 +153,7 @@ void LiveApp::load_and_build(bool initial) {
       if (!io::load_catalog(s, cs, error)) log::warn(error);
     rel::TeamAliases al;
     if (const auto a = cfg_.str("CMB_TEAM_ALIASES"); !a.empty()) rel::load_team_aliases(a, al, error);
-    auto blocks = io::Replay::build_blocks(cs, al, layers_);
+    auto blocks = io::Replay::build_blocks(cs, al, layers_, cfg_.str("CMB_L3B_FILE"));
     std::vector<std::string> header;
     for (std::size_t i = 0; i < snaps.size(); ++i) {
       std::string l = "{\"type\":\"catalog_file\",\"reset\":" + std::string(i == 0 ? "true" : "false") + ",\"path\":";
@@ -476,6 +477,7 @@ void LiveApp::check_cpu() {
     alert("CPU cap: throttled 5 min, stepping the ramp back from " + layers_);
     layers_ = layers_.substr(0, comma);
     engine_->set_layers(layers_);
+  engine_->set_l3b_file(cfg_.str("CMB_L3B_FILE"));
     catalog_mtime_.clear();  // forces the rebuild with fewer layers
     load_and_build(false);
   }
