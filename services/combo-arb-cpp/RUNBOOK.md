@@ -54,7 +54,7 @@ trading permission are needed.
    ```
 
    Add `[Service]` and `CPUAffinity=<other cores>`. `CPUQuota=150%`,
-   `MemoryMax=3G`, `Nice=10` and an idle IO class are already in the unit.
+   the memory limits, `Nice=10` and best-effort IO 7 are already in the unit.
 7. **Checks:**
 
    ```sh
@@ -67,8 +67,8 @@ trading permission are needed.
 
 ## The subscription ramp
 
-`CMB_LAYERS` starts at `L1,L2`. Widen it one step at a time (`L1,L2,L3a`, then
-`…,L4`, then `…,L3b`) and restart. At each step, watch CPU, message rate and
+`CMB_LAYERS` starts at `L1` on Contabo (`L1,L2` on Hetzner). Widen it one step
+at a time (`L1,L2`, `L1,L2,L3a`, then `…,L4`, then `…,L3b`) and restart. At each step, watch CPU, message rate and
 `eval_us` on the status page. If the cgroup throttles the app for 5 minutes,
 the app drops the last layer itself and alerts. ic-m8 always keeps its share.
 
@@ -135,6 +135,22 @@ the app drops the last layer itself and alerts. ic-m8 always keeps its share.
   its trial (`python -m relations_llm.jev_trial`).
 - Relations whose rules changed since the audit are dropped automatically on
   load.
+
+## Contabo budget (2026-11-29)
+
+Contabo also runs ic-m8 with real money, so cmb-poly lives inside a fixed slice:
+
+- **CPU:** Nice 10, CPUQuota 150%, pinned to cores 3-5 in a drop-in. At L1 its
+  event loop needs about a third of a dedicated core; Contabo's shared cores
+  give it less, so watch `feeds[].rx_age_ms` and books_valid after each step.
+- **Memory:** MemoryHigh 4G, MemoryMax 4.5G, OOMScoreAdjust 900. Polymarket at
+  L1 holds about 1.1 GB; a catalog rebuild adds about 1.6 GB while it runs.
+- **Venues:** `P` only. The Kalshi mirror (`P,K`) adds ~0.8 GB and only
+  feeds L4, which finds nothing today; add it with the L4 step, on a host with
+  the room.
+- **If it cannot keep up** (feeds go silent, valid books fall, memory climbs
+  with the socket backlog), stop it: `systemctl disable --now cmb-poly`. The
+  fix is a dedicated host (PLAN §12.4), not a bigger slice of Contabo.
 
 ## Known limits (2026-11-28)
 

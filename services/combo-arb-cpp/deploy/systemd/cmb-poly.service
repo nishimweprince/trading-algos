@@ -19,9 +19,18 @@ RestartSec=5
 KillSignal=SIGTERM
 TimeoutStopSec=20
 CPUQuota=150%
-MemoryMax=3G
+# Polymarket alone (92k books at L1+L2) peaks just over 3G on load; at the cap the throttled
+# loop falls behind its sockets. OOMScoreAdjust: under host memory pressure the kernel kills
+# cmb first, never ic-m8 or MT5.
+MemoryHigh=4G
+MemoryMax=4500M
+OOMScoreAdjust=900
 Nice=10
-IOSchedulingClass=idle
+# best-effort 7, not idle: Contabo always has IO queued (Wine, Postgres), and the idle class
+# starved the recorder until the event loop blocked in D state (2026-11-29). 7 still yields to
+# ic-m8 and MT5 (best-effort 4 by default).
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 # Keep off the cores mt5-ic and ic-m8 use: measure first (RUNBOOK), then set
 # CPUAffinity in a drop-in (systemctl edit cmb-poly).
 LimitNOFILE=65536

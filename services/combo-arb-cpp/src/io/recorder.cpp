@@ -51,7 +51,10 @@ bool Recorder::rotate(std::int64_t t_ns) {
   char stamp[32];
   std::strftime(stamp, sizeof stamp, "%Y%m%d-%H", &tm);
   path_ = dir_ + "/" + prefix_ + "-" + stamp + ".jsonl.gz";
-  gz_ = gzopen(path_.c_str(), "ab6");
+  // Level 1: compression runs on the event loop, and at level 6 it was about a fifth of the
+  // loop's work on Polymarket L1 (2026-11-29). Files come out ~25% larger; the ring cap holds.
+  gz_ = gzopen(path_.c_str(), "ab1");
+  if (gz_) gzbuffer(static_cast<gzFile>(gz_), 256 * 1024);
   hour_ = hour;
   if (!gz_) {
     log::error("recorder: cannot open " + path_);

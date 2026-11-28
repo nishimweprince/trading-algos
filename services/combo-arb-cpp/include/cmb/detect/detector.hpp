@@ -67,6 +67,8 @@ class Detector final {
   [[nodiscard]] const model::Contract* contract(const model::ContractId& id) const;
   model::Book& book(const model::ContractId& id) { return books_[id]; }
   [[nodiscard]] const model::Book* find_book(const model::ContractId& id) const;
+  // Every book held, for counting without a lookup per contract (the status page).
+  [[nodiscard]] const std::map<model::ContractId, model::Book>& books() const noexcept { return books_; }
   model::Ledger& ledger() noexcept { return ledger_; }
   [[nodiscard]] const std::vector<rel::Block>& blocks() const noexcept { return blocks_; }
 

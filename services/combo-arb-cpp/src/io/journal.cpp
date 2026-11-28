@@ -1,5 +1,7 @@
 #include "cmb/io/journal.hpp"
 
+#include <chrono>
+
 #include <unistd.h>
 
 #include <cmath>
@@ -101,6 +103,12 @@ bool Journal::roll(std::int64_t t_ns) {
 }
 
 void Journal::write(const Record& record, std::int64_t t_ns) {
+  // Records without a time (a build's catalog_block lines come before the first event: t 0) go to
+  // the file already open, else today's; they used to open cmb-<venues>-19700101.jsonl. The
+  // record itself keeps t 0, so replays stay byte-identical.
+  if (t_ns <= 0)
+    t_ns = file_ ? day_ * 86400 * kNsPerSec
+                 : std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   if (!roll(t_ns)) return;
   const std::string line = record.done();
   std::fwrite(line.data(), 1, line.size(), file_);

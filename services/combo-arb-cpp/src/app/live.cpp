@@ -53,12 +53,13 @@ LiveApp::LiveApp(Config config) : cfg_(std::move(config)) {
 LiveApp::~LiveApp() { shutdown(); }
 
 void LiveApp::alert(const std::string& message) {
-  log::warn("ALERT " + message);
-  // One per kind of message per 10 min (the alert script also rate-limits).
+  // One per kind of message per 10 min (the alert script also rate-limits). The log line too:
+  // housekeeping raises "feed gap" every second per dead feed (32,404 lines in 10 min, 2026-11-29).
   const std::string kind = message.substr(0, message.find(':'));
   const std::int64_t now = mono_ns();
   if (auto it = alert_last_.find(kind); it != alert_last_.end() && now - it->second < 600 * kNsPerSec) return;
   alert_last_[kind] = now;
+  log::warn("ALERT " + message);
   const std::string cmd = cfg_.str("CMB_ALERT_CMD");
   if (cmd.empty()) return;
   // Fire and forget; the child is reaped in housekeeping.
@@ -119,6 +120,7 @@ bool LiveApp::start(std::string& error) {
     check_clock();
     check_cpu();
     recorder_.prune(now_wall());
+    prune_snapshots();
     load_and_build(false);  // reloads only if a catalog file changed
   });
   return true;
@@ -146,6 +148,7 @@ void LiveApp::load_and_build(bool initial) {
     if (ec) fs::copy_file(p, snap, fs::copy_options::overwrite_existing, ec);
     if (!ec) snaps.push_back(snap);
   }
+  snaps_in_use_.insert(snaps_in_use_.end(), snaps.begin(), snaps.end());
   auto job = [this, snaps] {
     std::vector<model::Contract> cs;
     std::string error;
@@ -163,8 +166,9 @@ void LiveApp::load_and_build(bool initial) {
     header.push_back("{\"type\":\"build\"}");
     auto shared = std::make_shared<std::tuple<std::vector<model::Contract>, std::vector<rel::Block>, std::vector<std::string>>>(
         std::move(cs), std::move(blocks), std::move(header));
-    loop_.post([this, shared] {
+    loop_.post([this, shared, snaps] {
       install(std::move(std::get<0>(*shared)), std::move(std::get<1>(*shared)), std::move(std::get<2>(*shared)));
+      snaps_in_use_ = snaps;  // the build before this one is now only the recordings' to keep
       building_ = false;
     });
   };
@@ -172,7 +176,7 @@ void LiveApp::load_and_build(bool initial) {
     job();
     loop_.run_once(0);  // install now, before the feeds start
   } else {
-    connector_.submit(job);
+    builder_.submit(job);
   }
 }
 
@@ -413,7 +417,7 @@ void LiveApp::housekeeping() {
   if (new_market_due_ns_ && mono_ns() > new_market_due_ns_ && venues_.find('P') != std::string::npos) {
     new_market_due_ns_ = 0;
     // New listings: an incremental pull now, instead of waiting for the timer.
-    connector_.submit([this] {
+    builder_.submit([this] {
       std::string state, error;
       venue::PolyPullOptions o;
       json::Document doc;
@@ -432,6 +436,13 @@ void LiveApp::housekeeping() {
   journal_.flush(true);
   recorder_.flush();
   status_.publish(status_json());
+}
+
+void LiveApp::prune_snapshots() {
+  const std::string rec = cfg_.str("CMB_RECORD_DIR", state_dir_ + "/recordings");
+  const auto max = static_cast<std::uint64_t>(cfg_.integer("CMB_SNAP_MAX_GB", 10)) << 30;
+  const auto r = io::prune_snapshots(catalog_dir_, rec, rec + "/keep", snaps_in_use_, max);
+  if (r.removed) log::info("catalog snapshots pruned: " + std::to_string(r.removed) + ", " + std::to_string(r.freed >> 20) + " MB");
 }
 
 void LiveApp::check_clock() {
@@ -485,12 +496,12 @@ void LiveApp::check_cpu() {
 
 std::string LiveApp::status_json() {
   const std::int64_t now = now_wall();
+  // Walk the books directly: a find_book per catalog contract (145k string-keyed lookups a
+  // second) was close to half the main thread's work on 2026-11-29.
   std::size_t books = 0, valid = 0;
-  for (const auto& c : engine_->catalog()) {
-    if (const auto* b = engine_->detector().find_book(c.id)) {
-      ++books;
-      valid += b->quote().valid;
-    }
+  for (const auto& [id, b] : engine_->detector().books()) {
+    ++books;
+    valid += b.quote().valid;
   }
   std::string feeds = "[";
   for (std::size_t i = 0; i < feed_status_.size(); ++i) {

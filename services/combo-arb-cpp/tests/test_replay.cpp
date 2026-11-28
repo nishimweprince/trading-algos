@@ -71,7 +71,7 @@ CMB_TEST(config_env_file) {
   // The shipped example files load with their inline comments.
   Config ex;
   require(ex.load_file(cmb::test::fixtures_dir() + "/../../config/cmb-poly.example.env", error), error);
-  require_eq(ex.str("CMB_VENUES"), std::string("P,K"), "example CMB_VENUES");
+  require_eq(ex.str("CMB_VENUES"), std::string("P"), "example CMB_VENUES (P alone until the L4 step)");
   require_eq(ex.integer("CMB_STATUS_PORT", 0), 8096LL, "example status port");
   exec::Modes modes;
   require(exec::load_modes(ex, modes, error), "example modes all paper: " + error);

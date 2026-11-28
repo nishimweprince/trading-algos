@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-11-29: cmb-poly stability on Contabo
+
+cmb-poly was OOM-killed every 15 min on Contabo and its feeds stayed down. Fixed:
+
+- **Incremental Polymarket pulls compact instead of appending.** Each pull returns
+  ~60k recently updated markets, so the file grew 1.07 GB to 2.5 GB in 40 min.
+  Now one entry per market id, newest wins; checked on the real 1.79 GB file
+  (1.07 GB after, the same 144,268 contracts).
+- **Catalog snapshots are pruned** (`CMB_SNAP_MAX_GB`, default 10). One per
+  rebuild was kept for good: 42 GB a day on Hetzner.
+- **Reconnects get their own worker.** Rebuilds and the new-listing pull moved
+  to a second Connector, so a feed that drops no longer waits for a rebuild.
+- **Status page:** counts books by walking them, not with a lookup per catalog
+  contract (close to half the event loop's work).
+- **Recorder at gzip level 1** with a 256 KB buffer (level 6 was about a fifth
+  of the loop's work). Main thread on live Polymarket L1: 44% to 32% of a core.
+- **Alerts log once per kind per 10 min** (one dead feed logged every second).
+- **Journal records without a time** (a build's catalog_block lines) no longer
+  open a `-19700101` file.
+- `#include <algorithm>` in two tests (GCC 15).
+- Units: cmb-poly best-effort IO 7 (idle starved it), MemoryHigh 4G /
+  MemoryMax 4.5G, OOMScoreAdjust 900 on cmb-poly and the catalog pulls.
+  Example env: cmb-poly starts at `CMB_VENUES=P`, `CMB_LAYERS=L1`.
+
 ## Unreleased — 2026-11-28 (round 2: paper deployment)
 
 - Transport forked from pk-maker-cpp (TLS, HTTP, WS, Kalshi signer); HTTP
