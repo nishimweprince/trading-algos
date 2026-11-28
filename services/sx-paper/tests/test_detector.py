@@ -95,3 +95,46 @@ def test_prefilter_keeps_g_aligned_with_the_right_pair():
     c = Detector("basketball", min_g_on_capital=0.0, include_cancel=False).scan(outs)
     assert len(c) == 1 and {x.key for x in c[0].legs} == {"pm:h", "pm:a"}
     assert c[0].g_per_share == pytest.approx(0.10 - 2 * 0.05 * 0.45 * 0.55)
+
+
+def test_compressed_grid_matches_full_grid_on_random_games():
+    import random
+
+    from sx_paper.guarantee import Contract as C
+
+    rnd = random.Random(7)
+    for sport in ("basketball", "football"):
+        for _ in range(40):
+            outs = []
+            base = rnd.choice([44, 210, 150])
+            for k in range(rnd.randint(3, 9)):
+                kind = rnd.choice(["ml", "spread", "total", "win"])
+                side = rnd.choice(["home", "away"])
+                if kind == "spread":
+                    c = C(
+                        "spread",
+                        side=side,
+                        line=rnd.choice([-1, 1]) * (rnd.randint(0, 15) + 0.5),
+                        neg=rnd.random() < 0.3,
+                    )
+                elif kind == "total":
+                    c = C("total", line=base + rnd.randint(-20, 20) + 0.5, over=rnd.random() < 0.5)
+                elif kind == "win" and sport == "football":
+                    c = C("win", side=side)
+                else:
+                    c = C("ml", side=side, void_on_tie=sport == "football" and rnd.random() < 0.5)
+                outs.append(
+                    Outcome(
+                        f"x{k}",
+                        rnd.choice(["pm", "sx", "matchbook"]),
+                        c,
+                        round(rnd.uniform(0.05, 0.6), 3),
+                        100,
+                    )
+                )
+            full = Detector(sport, min_g_on_capital=-10, compress=False).scan(outs)
+            fast = Detector(sport, min_g_on_capital=-10, compress=True).scan(outs)
+            key = lambda cs: sorted(
+                (tuple(sorted(o.key for o in c.legs)), round(c.g_per_share, 9)) for c in cs
+            )  # noqa: E731
+            assert key(full) == key(fast)

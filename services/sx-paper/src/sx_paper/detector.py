@@ -21,6 +21,37 @@ import numpy as np
 from .guarantee import CANCELLED, REFUND, Contract, Leg, states
 
 
+COMPRESSED = {"basketball", "football"}  # big grids worth compressing per scan
+
+
+_FULL: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+
+def compressed_states(outcomes: list["Outcome"], sport: str) -> tuple[np.ndarray, np.ndarray]:
+    """The full score grid reduced to one state per distinct payoff signature.
+
+    Every contract here pays according to margin vs its spread lines (and 0 for winner and
+    tie rules) and total vs its total lines, so two scores with the same comparisons against
+    all of the game's lines pay identically on every leg. Keeping one score per signature
+    gives exactly the same worst case over a few hundred states instead of ~25k.
+    """
+    if sport not in _FULL:
+        _FULL[sport] = states(sport)
+    h, a = _FULL[sport]
+    mth, tth = {0.0}, set()
+    for o in outcomes:
+        c = o.contract
+        if c.kind == "spread" and c.line is not None:
+            mth.update((c.line, -c.line))
+        elif c.kind == "total" and c.line is not None:
+            tth.add(c.line)
+    m, t = h - a, h + a
+    cols = [m > x for x in sorted(mth)] + [m == 0] + [t > x for x in sorted(tth)]
+    sig = np.packbits(np.stack(cols, axis=1), axis=1)
+    _, idx = np.unique(sig, axis=0, return_index=True)
+    return h[idx], a[idx]
+
+
 @dataclass(frozen=True)
 class Outcome:
     key: str  # venue-scoped id, e.g. "pm:<token>", "kalshi:<ticker>:yes", "matchbook:<runner>"
@@ -73,6 +104,7 @@ class Detector:
         max_legs: int = 3,
         include_cancel: bool = True,
         cross_only: bool = False,
+        compress: bool = True,
     ) -> None:
         self.sport = sport
         self.h, self.a = states(sport)
@@ -80,10 +112,19 @@ class Detector:
         self.max_legs = max_legs
         self.include_cancel = include_cancel
         self.cross_only = cross_only  # only sets spanning two or more venues
+        # Basketball/football: score cells between the game's own lines (exact, far smaller).
+        self.compress = compress and sport in COMPRESSED
         self._vec: dict[tuple, np.ndarray] = {}
 
-    def _net(self, o: Outcome) -> np.ndarray:
+    def _net(
+        self, o: Outcome, h: np.ndarray | None = None, a: np.ndarray | None = None
+    ) -> np.ndarray:
         """Per-share P&L over all final states, plus the cancelled state as the last element."""
+        if h is not None:  # a per-scan compressed grid: no cache
+            leg = o.leg()
+            win, void = o.contract.payoff(h, a)
+            played = win * leg.win_pay() + void * leg.price - leg.cost()
+            return np.append(played, leg.cancel_value() - leg.cost())
         k = (o.contract, o.venue, o.ask, o.fee_rate, o.fee_kind, o.cancel_pay)
         v = self._vec.get(k)
         if v is None:
@@ -103,7 +144,12 @@ class Detector:
         outs = [o for o in outcomes if 0.0 < o.ask < 1.0 and o.ask_size > 0]
         if len(outs) < 2:
             return []
-        M = np.vstack([self._net(o) for o in outs])
+        if self.compress:
+            ch, ca = compressed_states(outs, self.sport)
+            self.h, self.a = ch, ca  # _worst reads the grid of this scan
+            M = np.vstack([self._net(o, ch, ca) for o in outs])
+        else:
+            M = np.vstack([self._net(o) for o in outs])
         costs = np.array([o.leg().cost() for o in outs])
         venue = np.array([o.venue for o in outs])
         cut = None if self.include_cancel else -1
