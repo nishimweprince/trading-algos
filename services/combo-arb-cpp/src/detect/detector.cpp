@@ -30,6 +30,13 @@ void Detector::add_blocks(std::vector<rel::Block> blocks) {
   }
 }
 
+void Detector::clear_blocks() {
+  blocks_.clear();
+  windows_.clear();
+  blocks_of_.clear();
+  dirty_.clear();
+}
+
 const model::Contract* Detector::contract(const model::ContractId& id) const {
   const auto it = contracts_.find(id);
   return it == contracts_.end() ? nullptr : &it->second;
@@ -182,6 +189,12 @@ std::vector<Event> Detector::evaluate(std::int64_t now_ns) {
     if (ev.kind != EventKind::skip) out.push_back(std::move(ev));
   }
   return out;
+}
+
+bool Detector::would_sweep(std::int64_t now_ns) const {
+  for (std::size_t b = 0; b < blocks_.size(); ++b)
+    if (windows_[b].open && !member_books_ok(blocks_[b], now_ns)) return true;
+  return false;
 }
 
 std::vector<Event> Detector::sweep(std::int64_t now_ns) {

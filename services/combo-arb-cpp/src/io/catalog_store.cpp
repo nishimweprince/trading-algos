@@ -27,6 +27,27 @@ bool read_file(const std::string& path, std::string& out) {
   return true;
 }
 
+bool for_each_line(const std::string& path, const std::function<bool(const std::string&)>& fn, std::string& error) {
+  gzFile f = gzopen(path.c_str(), "rb");  // reads plain files too
+  if (!f) {
+    error = "cannot read " + path;
+    return false;
+  }
+  std::string line;
+  char buf[1 << 16];
+  bool ok = true;
+  while (ok && gzgets(f, buf, sizeof buf) != nullptr) {
+    line += buf;
+    if (line.empty() || line.back() != '\n') continue;  // a long line: keep reading
+    line.pop_back();
+    ok = fn(line);
+    line.clear();
+  }
+  if (ok && !line.empty()) ok = fn(line);
+  gzclose(f);
+  return ok;
+}
+
 bool write_file_atomic(const std::string& path, const std::string& content, std::string& error) {
   const std::string tmp = path + ".tmp";
   const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);

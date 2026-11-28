@@ -62,6 +62,8 @@ class Detector final {
 
   void add_contracts(const std::vector<model::Contract>& contracts);
   void add_blocks(std::vector<rel::Block> blocks);
+  // Drops every block and window (a catalog rebuild); books and the ledger stay.
+  void clear_blocks();
   [[nodiscard]] const model::Contract* contract(const model::ContractId& id) const;
   model::Book& book(const model::ContractId& id) { return books_[id]; }
   [[nodiscard]] const model::Book* find_book(const model::ContractId& id) const;
@@ -74,6 +76,7 @@ class Detector final {
   std::vector<Event> evaluate(std::int64_t now_ns);
   // Close open windows whose books went stale.
   std::vector<Event> sweep(std::int64_t now_ns);
+  [[nodiscard]] bool would_sweep(std::int64_t now_ns) const;
 
   // Remaining capital the caller (risk) allows for new portfolios.
   void set_capital_left(double usd) noexcept { cfg_.caps.capital_left_usd = usd; }

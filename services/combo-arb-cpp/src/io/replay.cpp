@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "cmb/common/clock.hpp"
+#include "cmb/io/catalog_store.hpp"
 #include "cmb/model/catalog_load.hpp"
 #include "cmb/rel/l1_groups.hpp"
 #include "cmb/rel/l2_sports.hpp"
@@ -71,6 +72,10 @@ bool parse_replay_event(const json::Value& r, ReplayEvent& e, std::string& error
   e.px = r["px"].number_or(0);
   e.size = r["size"].number_or(0);
   e.value = r["value"].number_or(0);
+  e.ticket = static_cast<std::uint64_t>(r["ticket"].integer_or(0));
+  e.notional = r["notional"].number_or(0);
+  e.fees = r["fees"].number_or(0);
+  if (e.type == "leg_result") e.size = r["filled"].number_or(0);
   double x = 0;
   if (r["bid"].number(x)) e.bid = x;
   if (r["ask"].number(x)) e.ask = x;
@@ -123,13 +128,32 @@ bool Replay::step(const std::string& line, std::string& error) {
     build();
     return true;
   }
+  if (type == "remote_legs") {
+    on_remote_mode(root["local"].raw() == "K" ? model::Venue::K : model::Venue::P);
+    return true;
+  }
+  if (type == "tick") {
+    tick(root["t"].integer_or(0));
+    return true;
+  }
+  if (type == "catalog_file") {
+    if (root["reset"].boolean_or(false)) catalog_.clear();
+    std::vector<model::Contract> cs;
+    if (!load_catalog(root["path"].string(), cs, error)) return false;
+    add_catalog(std::move(cs));
+    return true;
+  }
   ReplayEvent ev;
   if (!parse_replay_event(root, ev, error)) return false;
+  return apply(ev, error);
+}
+
+bool Replay::apply(const ReplayEvent& ev, std::string& error) {
   // A new exchange timestamp: evaluate what the previous batch changed.
   if (pending_ && ev.exch != batch_exch_) evaluate();
   advance_to(ev.t);
   now_ = std::max(now_, ev.t);
-  if (ev.type == "book" || ev.type == "level" || ev.type == "best") {
+  if (ev.type == "book" || ev.type == "level" || ev.type == "delta" || ev.type == "best") {
     apply_book(ev);
     batch_exch_ = ev.exch;
     pending_ = true;
@@ -139,11 +163,31 @@ bool Replay::step(const std::string& line, std::string& error) {
   } else if (ev.type == "resolve") {
     if (pending_) evaluate();
     on_resolve(ev);
+  } else if (ev.type == "peer_snapshot") {
+    on_peer_snapshot(ev);
+  } else if (ev.type == "leg_result") {
+    if (pending_) evaluate();
+    on_leg_result(ev);
   } else {
     error = "unknown type " + ev.type;
     return false;
   }
   return true;
+}
+
+bool Replay::tick(std::int64_t now_ns) {
+  const std::int64_t now = std::max(now_, now_ns);
+  const bool work = pending_ || due(now) || detector_.would_sweep(now);
+  if (!work) return false;
+  now_ = now;
+  if (pending_) evaluate();
+  advance_to(now_);
+  for (const auto& e : detector_.sweep(now_)) on_event(e);
+  return true;
+}
+
+void Replay::add_catalog(std::vector<model::Contract> contracts) {
+  for (auto& c : contracts) catalog_.push_back(std::move(c));
 }
 
 void Replay::finish() {
@@ -153,12 +197,40 @@ void Replay::finish() {
   if (journal_) journal_->flush(true);
 }
 
+std::vector<rel::Block> Replay::build_blocks(std::vector<model::Contract>& contracts, const rel::TeamAliases& aliases,
+                                            const std::string& layers) {
+  model::dedupe_latest(contracts);
+  auto want = [&](rel::Layer l) {
+    if (layers.empty()) return true;
+    const std::string name(rel::layer_name(l));
+    std::size_t at = 0;
+    while (at <= layers.size()) {
+      std::size_t end = layers.find(',', at);
+      if (end == std::string::npos) end = layers.size();
+      if (layers.substr(at, end - at) == name) return true;
+      at = end + 1;
+    }
+    return false;
+  };
+  std::vector<rel::Block> blocks;
+  if (want(rel::Layer::L1)) blocks = rel::build_l1(contracts, {});
+  if (want(rel::Layer::L2))
+    for (auto& b : rel::build_l2(contracts)) blocks.push_back(std::move(b));
+  if (want(rel::Layer::L3a))
+    for (auto& b : rel::build_l3a(contracts)) blocks.push_back(std::move(b));
+  if (want(rel::Layer::L4))
+    for (auto& b : rel::build_l4(contracts, aliases)) blocks.push_back(std::move(b));
+  return blocks;
+}
+
 void Replay::build() {
-  model::dedupe_latest(catalog_);
-  std::vector<rel::Block> blocks = rel::build_l1(catalog_, {});
-  for (auto& b : rel::build_l2(catalog_)) blocks.push_back(std::move(b));
-  for (auto& b : rel::build_l3a(catalog_)) blocks.push_back(std::move(b));
-  for (auto& b : rel::build_l4(catalog_, aliases_)) blocks.push_back(std::move(b));
+  auto blocks = build_blocks(catalog_, aliases_, layers_);
+  install(std::move(catalog_), std::move(blocks));
+}
+
+void Replay::install(std::vector<model::Contract> contracts, std::vector<rel::Block> blocks) {
+  catalog_ = std::move(contracts);
+  detector_.clear_blocks();
   detector_.add_contracts(catalog_);
   if (journal_) {
     for (const auto& b : blocks) {
@@ -169,7 +241,7 @@ void Replay::build() {
           .integer("worlds", static_cast<std::int64_t>(b.worlds.size()))
           .integer("relations", static_cast<std::int64_t>(b.relations.size()));
       std::string notes = "[";
-      for (std::size_t i = 0; i < b.notes.size(); ++i) {
+      for (std::size_t i = 0; i < b.notes.size() && i < 8; ++i) {
         if (i) notes += ',';
         json::append_string(notes, b.notes[i]);
       }
@@ -177,12 +249,13 @@ void Replay::build() {
       journal_->write(r, now_);
     }
   }
+  const std::uint64_t skipped_before = detector_.stats().skipped_blocks;
   detector_.add_blocks(std::move(blocks));
   Record r(now_, "catalog_build");
   r.tags("", "", "", "", "")
       .integer("contracts", static_cast<std::int64_t>(catalog_.size()))
       .integer("blocks", static_cast<std::int64_t>(detector_.blocks().size()))
-      .integer("skipped_blocks", static_cast<std::int64_t>(detector_.stats().skipped_blocks));
+      .integer("skipped_blocks", static_cast<std::int64_t>(detector_.stats().skipped_blocks - skipped_before));
   if (journal_) journal_->write(r, now_);
 }
 
@@ -209,14 +282,16 @@ void Replay::apply_book(const ReplayEvent& ev) {
       book.set(Side::ask, l.key, l.size, ev.exch, ev.t);
       display(Side::ask, l.key, l.size);
     }
-  } else if (ev.type == "level") {
+  } else if (ev.type == "level" || ev.type == "delta") {
     const Side s = ev.side == "bid" ? Side::bid : Side::ask;
     const auto& lv = book.levels(s);
     const int best_before = lv.empty() ? -1 : lv.front().key;
-    book.set(s, model::px_key(ev.px), ev.size, ev.exch, ev.t);
-    display(s, model::px_key(ev.px), ev.size);
+    const int key = model::px_key(ev.px);
+    const double size = ev.type == "delta" ? book.size_at(s, key) + ev.size : ev.size;
+    book.set(s, key, size, ev.exch, ev.t);
+    display(s, key, size < 0 ? 0 : size);
     const int best_after = lv.empty() ? -1 : lv.front().key;
-    best_changed = best_before != best_after || model::px_key(ev.px) == best_after;
+    best_changed = best_before != best_after || key == best_after;
   } else {  // best: venue-reported best quotes
     if (book.check_reported(ev.bid, ev.ask))
       ++book_agree;
@@ -273,6 +348,40 @@ void Replay::journal_event(const detect::Event& ev, std::string_view mode, std::
         .num("lock_days", ev.sized.lock_days);
   }
   journal_->write(r, ev.at_ns);
+}
+
+}  // namespace cmb::io
+
+namespace cmb::io {
+
+std::string replay_line(const ReplayEvent& e) {
+  std::string s = "{\"type\":";
+  json::append_string(s, e.type);
+  s += ",\"t\":" + std::to_string(e.t) + ",\"exch\":" + std::to_string(e.exch) + ",\"venue\":\"" +
+       std::string(1, model::venue_char(e.id.venue)) + "\",\"key\":";
+  json::append_string(s, e.id.key);
+  if (e.type == "book") {
+    auto lv = [&](const char* name, const std::vector<model::Level>& v) {
+      s += std::string(",\"") + name + "\":[";
+      for (std::size_t i = 0; i < v.size(); ++i) s += (i ? ",[" : "[") + fmt(v[i].px()) + "," + fmt(v[i].size) + "]";
+      s += "]";
+    };
+    lv("bids", e.bids);
+    lv("asks", e.asks);
+  } else if (e.type == "level" || e.type == "delta" || e.type == "trade") {
+    s += ",\"side\":";
+    json::append_string(s, e.side);
+    s += ",\"px\":" + fmt(e.px) + ",\"size\":" + fmt(e.size);
+  } else if (e.type == "best") {
+    if (e.bid) s += ",\"bid\":" + fmt(*e.bid);
+    if (e.ask) s += ",\"ask\":" + fmt(*e.ask);
+  } else if (e.type == "resolve" || e.type == "peer_snapshot") {
+    s += ",\"value\":" + fmt(e.value);
+  } else if (e.type == "leg_result") {
+    s += ",\"ticket\":" + std::to_string(e.ticket) + ",\"filled\":" + fmt(e.size) + ",\"notional\":" + fmt(e.notional) +
+         ",\"fees\":" + fmt(e.fees);
+  }
+  return s + "}";
 }
 
 }  // namespace cmb::io

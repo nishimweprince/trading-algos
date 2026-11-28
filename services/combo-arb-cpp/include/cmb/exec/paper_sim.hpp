@@ -50,6 +50,19 @@ struct LayerStats {
   std::vector<double> settled_pnl;  // for the gate's t-stat
 };
 
+// A leg executed on the other host (cross-venue, PLAN §3.3): sent over the
+// link, filled there against that host's book, reported back.
+struct RemoteLeg {
+  std::uint64_t ticket = 0;
+  std::string portfolio_id;
+  model::ContractId id;
+  detect::Dir dir = detect::Dir::buy;
+  double qty = 0;
+  double limit = 0;
+  std::int64_t sent_ns = 0;
+  std::int64_t valid_until_ns = 0;
+};
+
 class PaperSim final {
  public:
   PaperSim(FillModel model, PaperConfig config, const detect::Detector& detector, model::Ledger* ledger,
@@ -65,8 +78,19 @@ class PaperSim final {
   void finish(std::int64_t t_ns);
 
   [[nodiscard]] FillModel model() const noexcept { return model_; }
+
+  // Remote legs: orders on contracts of a venue other than `local` go to
+  // `send` instead of the local book. A result (or the timeout) completes them.
+  void enable_remote(model::Venue local, std::function<void(const RemoteLeg&)> send) {
+    remote_local_ = local;
+    remote_send_ = std::move(send);
+  }
+  void on_remote_result(std::uint64_t ticket, double filled, double notional, double fees, std::int64_t t_ns);
+  static constexpr std::int64_t kRemoteTimeoutNs = 10'000'000'000LL;
   [[nodiscard]] const LayerStats& stats(rel::Layer l) const noexcept { return stats_[static_cast<int>(l)]; }
   [[nodiscard]] std::size_t pending_orders() const noexcept { return queue_.size(); }
+  // Earliest match time of an order in flight (INT64_MAX when none); tape checks count too.
+  [[nodiscard]] std::int64_t next_due() const noexcept;
   [[nodiscard]] std::size_t open_portfolios() const noexcept;
   // A portfolio of this window still has orders in flight or a leg policy step to run.
   [[nodiscard]] bool busy(const std::string& window_id) const noexcept;
@@ -108,6 +132,7 @@ class PaperSim final {
 
   void schedule(Order o);
   void match(const Order& o);
+  void apply_fill(const Order& o, double filled, double notional, double fees, std::int64_t at_ns);
   void after_stage(std::size_t p, std::int64_t now_ns);
   void try_settle(std::size_t p, std::int64_t now_ns);
   std::int64_t hold_ns(const model::Contract& c) const noexcept;
@@ -126,6 +151,10 @@ class PaperSim final {
   std::map<model::ContractId, std::vector<Trade>> tape_;
   std::vector<TapeCheck> tape_pending_;
   std::map<model::ContractId, std::vector<std::size_t>> by_contract_;
+  std::function<void(const RemoteLeg&)> remote_send_;
+  model::Venue remote_local_ = model::Venue::P;
+  std::map<std::uint64_t, std::pair<Order, std::int64_t>> remote_;  // ticket → (order, deadline)
+  std::uint64_t ticket_seq_ = 0;
   LayerStats stats_[rel::kLayers];
 };
 

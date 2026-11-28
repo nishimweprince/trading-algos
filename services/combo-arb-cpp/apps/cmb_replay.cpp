@@ -10,6 +10,7 @@
 
 #include "cmb/common/config.hpp"
 #include "cmb/exec/paper_replay.hpp"
+#include "cmb/io/catalog_store.hpp"
 #include "cmb/io/replay.hpp"
 #include <stdexcept>
 
@@ -36,17 +37,30 @@ int main(int argc, char** argv) {
     std::cerr << error << '\n';
     return 2;
   }
-  std::ifstream in(in_path);
-  if (!in) {
-    std::cerr << "cannot read " << in_path << '\n';
-    return 2;
-  }
   try {
     cmb::exec::PaperReplay replay(cfg, &journal);
-    if (!replay.run(in, error)) {
-      std::cerr << error << '\n';
+    if (const auto aliases = cfg.str("CMB_TEAM_ALIASES"); !aliases.empty()) {
+      cmb::rel::TeamAliases al;
+      if (!cmb::rel::load_team_aliases(aliases, al, error)) std::cerr << error << '\n';
+      replay.set_team_aliases(std::move(al));
+    }
+    // Plain or gzip (the recorder's hourly files) input.
+    std::size_t n = 0;
+    std::string step_error;
+    const bool ok = cmb::io::for_each_line(in_path, [&](const std::string& line) {
+      ++n;
+      if (line.empty()) return true;
+      if (!replay.step(line, step_error)) {
+        step_error = "line " + std::to_string(n) + ": " + step_error;
+        return false;
+      }
+      return true;
+    }, error);
+    if (!ok) {
+      std::cerr << (step_error.empty() ? error : step_error) << '\n';
       return 1;
     }
+    replay.finish();
     std::cout << replay.summary_json() << '\n';
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

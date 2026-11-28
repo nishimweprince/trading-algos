@@ -28,11 +28,21 @@ class PaperReplay final : public io::Replay {
   [[nodiscard]] const PaperSim& sim(FillModel m) const noexcept { return *sims_[static_cast<int>(m)]; }
   [[nodiscard]] std::uint64_t breaches() const noexcept { return breaches_; }
 
+  // Cross-venue legs (L4) over the host link: the delayed model sends the
+  // other venue's legs to `send` (live) or waits for recorded results (replay).
+  void enable_remote(model::Venue local, std::function<void(const RemoteLeg&)> send);
+  [[nodiscard]] bool remote_enabled() const noexcept { return remote_; }
+  risk::Exposure& exposure() noexcept { return exposure_; }
+
  protected:
   void on_event(const detect::Event& ev) override;
   void on_trade(const io::ReplayEvent& ev) override;
   void on_resolve(const io::ReplayEvent& ev) override;
   void advance_to(std::int64_t t) override;
+  void on_leg_result(const io::ReplayEvent& ev) override;
+  void on_remote_mode(model::Venue local) override;
+  void on_peer_snapshot(const io::ReplayEvent& ev) override;
+  [[nodiscard]] bool due(std::int64_t t) const override;
 
  private:
   Modes modes_;
@@ -43,6 +53,8 @@ class PaperReplay final : public io::Replay {
   std::map<std::string, std::size_t> block_index_;
   std::uint64_t portfolio_seq_ = 0, breaches_ = 0, in_flight_skips_ = 0;
   std::map<std::string, std::uint64_t> breach_by_reason_;
+  bool remote_ = false;
+  risk::Exposure exposure_;
 };
 
 }  // namespace cmb::exec

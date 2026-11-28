@@ -33,6 +33,8 @@ class Loop final {
   // Every `period_ns` from now (monotonic). Returns an id for cancel().
   int every(std::int64_t period_ns, Handler fn);
   void cancel(int timer_id);
+  // Once, `delay_ns` from now.
+  int after(std::int64_t delay_ns, Handler fn);
   // Thread-safe: runs `fn` on the loop thread.
   void post(Handler fn);
 

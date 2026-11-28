@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "cmb/common/clock.hpp"
 #include "cmb/detect/master.hpp"
@@ -45,6 +46,14 @@ PaperSim::PaperSim(FillModel model, PaperConfig config, const detect::Detector& 
 std::size_t PaperSim::open_portfolios() const noexcept {
   return static_cast<std::size_t>(
       std::count_if(portfolios_.begin(), portfolios_.end(), [](const Portfolio& p) { return !p.settled; }));
+}
+
+std::int64_t PaperSim::next_due() const noexcept {
+  std::int64_t t = std::numeric_limits<std::int64_t>::max();
+  if (!queue_.empty()) t = queue_.begin()->first.first;
+  for (const auto& [ticket, r] : remote_) t = std::min(t, r.second);
+  for (const auto& c : tape_pending_) t = std::min(t, c.tm + cfg_.tape_after_ns);
+  return t;
 }
 
 bool PaperSim::busy(const std::string& window_id) const noexcept {
@@ -109,9 +118,49 @@ void PaperSim::submit(const LegSet& set, const rel::WorldSet& worlds,
   if (model_ == FillModel::instant) advance(now_ns + 1);  // fill now, at the book of t0
 }
 
-void PaperSim::schedule(Order o) { queue_.emplace(std::make_pair(o.tm, seq_++), o); }
+void PaperSim::schedule(Order o) {
+  const auto& p = portfolios_[o.portfolio];
+  const auto& c = *p.members[static_cast<std::size_t>(p.legs[static_cast<std::size_t>(o.leg)].member)];
+  if (remote_send_ && model_ == FillModel::delayed && c.id.venue != remote_local_) {
+    // Sent when decided; the other host adds its own hold and book.
+    RemoteLeg r;
+    r.ticket = ++ticket_seq_;
+    r.portfolio_id = p.set.portfolio_id;
+    r.id = c.id;
+    r.dir = o.dir;
+    r.qty = o.qty;
+    r.limit = o.limit;
+    r.sent_ns = o.t0;
+    r.valid_until_ns = o.t0 + 2 * kNsPerSec;
+    remote_.emplace(r.ticket, std::make_pair(o, o.t0 + kRemoteTimeoutNs));
+    remote_send_(r);
+    return;
+  }
+  queue_.emplace(std::make_pair(o.tm, seq_++), o);
+}
+
+void PaperSim::on_remote_result(std::uint64_t ticket, double filled, double notional, double fees, std::int64_t t_ns) {
+  const auto it = remote_.find(ticket);
+  if (it == remote_.end()) return;  // late, after the timeout
+  Order o = it->second.first;
+  remote_.erase(it);
+  o.tm = t_ns;
+  apply_fill(o, filled, notional, fees, t_ns);
+}
 
 void PaperSim::advance(std::int64_t t_ns) {
+  // Remote legs with no answer by their deadline count as unfilled.
+  for (auto it = remote_.begin(); it != remote_.end();) {
+    if (it->second.second >= t_ns) {
+      ++it;
+      continue;
+    }
+    Order o = it->second.first;
+    const std::int64_t at = it->second.second;
+    it = remote_.erase(it);
+    o.tm = at;
+    apply_fill(o, 0, 0, 0, at);
+  }
   while (!queue_.empty() && queue_.begin()->first.first < t_ns) {
     const Order o = queue_.begin()->second;
     queue_.erase(queue_.begin());
@@ -160,6 +209,13 @@ void PaperSim::match(const Order& o) {
       left -= q;
     }
   }
+  apply_fill(o, filled, notional, fees, o.tm);
+}
+
+void PaperSim::apply_fill(const Order& o, double filled, double notional, double fees, std::int64_t at_ns) {
+  auto& p = portfolios_[o.portfolio];
+  auto& leg = p.legs[static_cast<std::size_t>(o.leg)];
+  const auto& c = *p.members[static_cast<std::size_t>(leg.member)];
   const double cash = o.dir == Dir::buy ? -(notional + fees) : (notional - fees);
   p.cash += cash;
   p.pos[static_cast<std::size_t>(leg.member)] += o.dir == Dir::buy ? filled : -filled;
@@ -185,7 +241,7 @@ void PaperSim::match(const Order& o) {
         .num("cash", cash);
     journal_->write(r, o.tm);
   }
-  if (--p.outstanding == 0) after_stage(o.portfolio, o.tm);
+  if (--p.outstanding == 0) after_stage(o.portfolio, at_ns);
 }
 
 namespace {

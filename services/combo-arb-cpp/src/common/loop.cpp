@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <memory>
 
 #include "cmb/common/clock.hpp"
 
@@ -45,6 +46,16 @@ int Loop::every(std::int64_t period_ns, Handler fn) {
 }
 
 void Loop::cancel(int timer_id) { timers_.erase(timer_id); }
+
+int Loop::after(std::int64_t delay_ns, Handler fn) {
+  const int id = next_timer_++;
+  auto shared = std::make_shared<Handler>(std::move(fn));
+  timers_[id] = Timer{delay_ns, mono_ns() + delay_ns, [this, id, shared] {
+                        timers_.erase(id);
+                        (*shared)();
+                      }};
+  return id;
+}
 
 void Loop::post(Handler fn) {
   posted_.push(std::move(fn));
@@ -91,7 +102,7 @@ void Loop::run_once(int timeout_ms) {
     const auto it = timers_.find(id);
     if (it == timers_.end()) continue;
     it->second.next = t + it->second.period;
-    const Handler fn = it->second.fn;
+    const Handler fn = it->second.fn;  // a copy: one-shot timers erase themselves
     fn();
   }
 }

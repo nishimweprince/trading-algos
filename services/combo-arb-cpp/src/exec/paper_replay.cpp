@@ -45,14 +45,22 @@ void PaperReplay::on_event(const detect::Event& ev) {
     ++in_flight_skips_;
     return;
   }
-  for (const auto& l : legs)
-    if (l.id.venue != venue) return breach("cross_venue_not_in_this_build");
+  bool cross = false;
+  for (const auto& l : legs) cross = cross || l.id.venue != venue;
+  if (cross) {
+    if (!remote_) return breach("cross_venue_without_link");
+    // A stale peer snapshot means the link is down: no new cross-venue entries (§9.4).
+    if (!exposure_.cross_venue_allowed(ev.at_ns)) return breach("link_down");
+  }
   if (modes_.of(ev.layer, venue) != Mode::paper) return breach("mode");
   const risk::Verdict v = risk_.check(ev.layer, venue, ev.sized.capital, ev.sized.lock_days, ev.at_ns);
   if (v != risk::Verdict::ok) return breach(risk::verdict_name(v));
 
-  if (block_index_.empty())
+  // Rebuilt after every catalog rebuild (the block list is replaced then).
+  if (block_index_.size() != detector_.blocks().size() || !block_index_.count(ev.block_id)) {
+    block_index_.clear();
     for (std::size_t i = 0; i < detector_.blocks().size(); ++i) block_index_[detector_.blocks()[i].id] = i;
+  }
   const auto bit = block_index_.find(ev.block_id);
   if (bit == block_index_.end()) return;
   const auto& block = detector_.blocks()[bit->second];
@@ -79,6 +87,33 @@ void PaperReplay::on_trade(const io::ReplayEvent& ev) {
 
 void PaperReplay::on_resolve(const io::ReplayEvent& ev) {
   for (auto& sim : sims_) sim->on_resolve(ev.id, ev.value, ev.t);
+}
+
+void PaperReplay::enable_remote(model::Venue local, std::function<void(const RemoteLeg&)> send) {
+  remote_ = true;
+  sims_[1]->enable_remote(local, std::move(send));
+}
+
+void PaperReplay::on_remote_mode(model::Venue local) {
+  // Replay of a recording made with the link: results come from the file.
+  if (!remote_) enable_remote(local, [](const RemoteLeg&) {});
+}
+
+void PaperReplay::on_peer_snapshot(const io::ReplayEvent& ev) {
+  risk::ExposureSnapshot snap;
+  snap.at_ns = ev.t;
+  snap.open_usd[0] = ev.value;
+  exposure_.set_remote(snap);
+}
+
+void PaperReplay::on_leg_result(const io::ReplayEvent& ev) {
+  sims_[1]->on_remote_result(ev.ticket, ev.size, ev.notional, ev.fees, ev.t);
+}
+
+bool PaperReplay::due(std::int64_t t) const {
+  for (const auto& sim : sims_)
+    if (sim->next_due() < t) return true;
+  return false;
 }
 
 void PaperReplay::advance_to(std::int64_t t) {

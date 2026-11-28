@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -31,5 +32,7 @@ std::string catalog_report(const std::vector<model::Contract>& contracts);
 
 bool write_file_atomic(const std::string& path, const std::string& content, std::string& error);
 bool read_file(const std::string& path, std::string& out);
+// Calls `fn` per line of a plain or .gz file; stops (false) when fn does.
+bool for_each_line(const std::string& path, const std::function<bool(const std::string&)>& fn, std::string& error);
 
 }  // namespace cmb::io
