@@ -49,6 +49,7 @@ struct Contract {
   double fee_rate = 0;          // Polymarket feeSchedule.rate: fee/share = r·(p(1−p))^exponent
   double fee_exponent = 1;      // feeSchedule.exponent
   std::int64_t start_unix = 0;  // gameStartTime (sports), for cross-venue pairing
+  std::int64_t created_unix = 0;  // Gamma startDate (windows "from the creation of this market")
   std::string resolution_source;
 
   // Kalshi

@@ -36,7 +36,8 @@ struct DetectorConfig {
   double open_eps = 1e-6;  // π above this opens a window
   int max_block_l1 = 32;
   int max_block_l2 = 48;
-  int max_block_l3 = 16;
+  int max_block_l3 = 256;  // L3a ladders are chains: few worlds however many members
+  int max_block_l4 = 64;
   bool brute_check = false;  // debug: cross-check each solve
 };
 

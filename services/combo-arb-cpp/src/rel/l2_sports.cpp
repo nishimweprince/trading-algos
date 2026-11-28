@@ -129,30 +129,49 @@ std::optional<SportsMarket> classify(const model::Contract& c, const std::string
                                      std::string& why) {
   const std::string type = c.sports_type;
   const std::string text = c.question + " " + c.group_item;
-  bool yes_no = false, over_under_out = false;
+  bool yes_no = false, over_under_out = false, team_out = false;
   if (c.outcomes.size() == 2) {
     const std::string o0 = lower(c.outcomes[0]), o1 = lower(c.outcomes[1]);
     yes_no = o0 == "yes" && o1 == "no";
     over_under_out = o0 == "over" && o1 == "under";
+    // Team-name outcomes: YES is outcomes[0] (token 0).
+    team_out = (contains(c.outcomes[0], home) && contains(c.outcomes[1], away)) ||
+               (contains(c.outcomes[0], away) && contains(c.outcomes[1], home));
   }
-  if (!yes_no && !over_under_out) {
-    why = "outcomes are not Yes/No or Over/Under";
+  if (!yes_no && !over_under_out && !(team_out && (type == "spreads"))) {
+    why = team_out ? "team-name outcomes (only spreads supported)" : "outcomes are not Yes/No or Over/Under";
     return std::nullopt;
   }
-  const bool h = contains(text, home), a = contains(text, away);
-  auto team_of = [&]() -> std::optional<Team> {
+  // The team a market is about: groupItemTitle ("Fulham FC O/U 2.5"), else the
+  // question after its last ':' (the question often starts with the event title).
+  std::string team_text = c.group_item;
+  if (team_text.empty()) {
+    const auto colon = c.question.rfind(':');
+    team_text = colon == std::string::npos ? c.question : c.question.substr(colon + 1);
+  }
+  auto team_in = [&](const std::string& t) -> std::optional<Team> {
+    const bool h = contains(t, home), a = contains(t, away);
     if (h && !a) return Team::home;
     if (a && !h) return Team::away;
+    // One name inside the other ("Inter" / "Inter Miami"): the longer match wins.
+    if (h && a) {
+      if (home.size() > away.size() && contains(home, away)) return Team::home;
+      if (away.size() > home.size() && contains(away, home)) return Team::away;
+    }
     return std::nullopt;
   };
-  auto ou = [&](SportsMarket m) -> std::optional<SportsMarket> {
+  auto team_of = [&]() -> std::optional<Team> {
+    if (auto t = team_in(team_text)) return t;
+    return team_in(c.question);
+  };
+  auto ou = [&](SportsMarket mk) -> std::optional<SportsMarket> {
     if (!c.has_line) {
       why = "no line";
       return std::nullopt;
     }
-    m.line = c.line;
+    mk.line = c.line;
     if (over_under_out) {
-      m.over = true;
+      mk.over = true;
     } else {
       const std::string t = lower(text);
       const bool says_over = t.find("over") != std::string::npos, says_under = t.find("under") != std::string::npos;
@@ -160,9 +179,9 @@ std::optional<SportsMarket> classify(const model::Contract& c, const std::string
         why = "over/under side unclear";
         return std::nullopt;
       }
-      m.over = says_over;
+      mk.over = says_over;
     }
-    return m;
+    return mk;
   };
   SportsMarket m;
   if (type == "moneyline" || type == "soccer_halftime_result" || type == "first_half_moneyline") {
@@ -172,7 +191,8 @@ std::optional<SportsMarket> classify(const model::Contract& c, const std::string
     }
     m.kind = type == "moneyline" ? Kind::win : Kind::ht_win;
     if (contains(text, "draw") || contains(text, "tie")) {
-      if (h != a) {  // "Will Home vs Away end in a draw?" names both or neither
+      // "Will Home vs Away end in a draw?" names both teams, or neither.
+      if (contains(c.question, home) != contains(c.question, away)) {
         why = "draw market names one team";
         return std::nullopt;
       }
@@ -195,7 +215,7 @@ std::optional<SportsMarket> classify(const model::Contract& c, const std::string
     // "Spread: Home (-1.5)": the number in parentheses is the team's line.
     static const std::regex re(R"(\(([+-]?\s*\d+(?:\.\d+)?)\))");
     std::smatch mt;
-    if (!yes_no || !std::regex_search(text, mt, re)) {
+    if (!std::regex_search(text, mt, re)) {
       why = "spread line not found";
       return std::nullopt;
     }
@@ -206,6 +226,10 @@ std::optional<SportsMarket> classify(const model::Contract& c, const std::string
     const auto t = team_of();
     if (!t || num.empty()) {
       why = "spread team ambiguous";
+      return std::nullopt;
+    }
+    if (team_out && team_in(c.outcomes[0]) != t) {
+      why = "spread line is not on outcomes[0]";
       return std::nullopt;
     }
     m.kind = Kind::spread;
@@ -304,6 +328,84 @@ int bucket_max(Var v, const std::vector<SportsMarket>& ms) {
 
 }  // namespace
 
+Block grid_block(Layer layer, std::string id, std::vector<const model::Contract*> used, std::vector<SportsMarket> ms,
+               const GridLimits& limits, std::vector<std::string> notes) {
+  Block b;
+  b.layer = layer;
+  b.id = std::move(id);
+  b.notes = std::move(notes);
+  // Variables in use, then the state cap: drop the least-used variable (and
+  // every market needing it) until the grid fits. Type II omission: safe.
+  for (;;) {
+    std::map<Var, int> uses;
+    for (const auto& m : ms)
+      for (const Var v : vars_of(m)) ++uses[v];
+    double states = 1;
+    for (const auto& [v, n] : uses) states *= bucket_max(v, ms) + 2;
+    if (states <= limits.max_states && static_cast<int>(ms.size()) <= limits.max_members) break;
+    if (uses.empty()) break;
+    Var drop = uses.begin()->first;
+    int least = uses.begin()->second;
+    for (const auto& [v, n] : uses)
+      if (n < least || (n == least && v > drop)) drop = v, least = n;  // ties: corners before goals
+    std::vector<const model::Contract*> keep_c;
+    std::vector<SportsMarket> keep_m;
+    for (std::size_t i = 0; i < ms.size(); ++i) {
+      const auto vs = vars_of(ms[i]);
+      if (std::find(vs.begin(), vs.end(), drop) == vs.end()) {
+        keep_c.push_back(used[i]);
+        keep_m.push_back(ms[i]);
+      } else {
+        b.notes.push_back("dropped for state cap: " + used[i]->id.key);
+      }
+    }
+    used = std::move(keep_c);
+    ms = std::move(keep_m);
+  }
+  if (used.size() < 2) {
+    b.notes.push_back("fewer than 2 usable markets");
+    return b;
+  }
+  std::vector<Var> vars;
+  for (const auto& m : ms)
+    for (const Var v : vars_of(m))
+      if (std::find(vars.begin(), vars.end(), v) == vars.end()) vars.push_back(v);
+  std::sort(vars.begin(), vars.end());
+
+  const int n = static_cast<int>(used.size());
+  for (const auto* c : used) b.members.push_back(c->id);
+  b.worlds = WorldSet(n);
+  State s;
+  std::vector<double> w(static_cast<std::size_t>(n));
+  auto rec = [&](auto&& self, std::size_t k) -> void {
+    if (k == vars.size()) {
+      // Halves: H1 ≤ H and A1 ≤ A where both are present.
+      auto ok = [&](Var half, Var full) {
+        const bool hv = std::find(vars.begin(), vars.end(), half) != vars.end();
+        return !hv || s.lo[static_cast<int>(half)] <= s.hi[static_cast<int>(full)];
+      };
+      if (!ok(Var::H1, Var::H) || !ok(Var::A1, Var::A)) return;
+      for (int i = 0; i < n; ++i) w[static_cast<std::size_t>(i)] = payoff(ms[static_cast<std::size_t>(i)], s);
+      b.worlds.add(w);
+      return;
+    }
+    const Var v = vars[k];
+    const int top = bucket_max(v, ms);
+    for (int x = 0; x <= top + 1; ++x) {
+      s.lo[static_cast<int>(v)] = x;
+      s.hi[static_cast<int>(v)] = x <= top ? x : kInf;
+      self(self, k + 1);
+    }
+  };
+  rec(rec, 0);
+  std::vector<const std::string*> rules;
+  for (const auto* c : used) rules.push_back(&c->rules);
+  if (add_void_world(rules, b.worlds)) b.notes.push_back("void world");
+  b.worlds.normalize();
+  b.relations = derive_pairwise(b);
+  return b;
+}
+
 std::vector<Block> build_l2(const std::vector<model::Contract>& contracts, const GridLimits& limits) {
   std::map<std::string, std::vector<const model::Contract*>> matches;
   for (const auto& c : contracts)
@@ -332,77 +434,8 @@ std::vector<Block> build_l2(const std::vector<model::Contract>& contracts, const
         b.notes.push_back("excluded " + c->id.key + ": " + why);
       }
     }
-    // Variables in use, then the state cap: drop the least-used variable (and
-    // every market needing it) until the grid fits. Type II omission: safe.
-    for (;;) {
-      std::map<Var, int> uses;
-      for (const auto& m : ms)
-        for (const Var v : vars_of(m)) ++uses[v];
-      double states = 1;
-      for (const auto& [v, n] : uses) states *= bucket_max(v, ms) + 2;
-      if (states <= limits.max_states && static_cast<int>(ms.size()) <= limits.max_members) break;
-      if (uses.empty()) break;
-      Var drop = uses.begin()->first;
-      int least = uses.begin()->second;
-      for (const auto& [v, n] : uses)
-        if (n < least || (n == least && v > drop)) drop = v, least = n;  // ties: corners before goals
-      std::vector<const model::Contract*> keep_c;
-      std::vector<SportsMarket> keep_m;
-      for (std::size_t i = 0; i < ms.size(); ++i) {
-        const auto vs = vars_of(ms[i]);
-        if (std::find(vs.begin(), vs.end(), drop) == vs.end()) {
-          keep_c.push_back(used[i]);
-          keep_m.push_back(ms[i]);
-        } else {
-          b.notes.push_back("dropped for state cap: " + used[i]->id.key);
-        }
-      }
-      used = std::move(keep_c);
-      ms = std::move(keep_m);
-    }
-    if (used.size() < 2) {
-      b.notes.push_back("fewer than 2 usable markets");
-      out.push_back(std::move(b));
-      continue;
-    }
-    std::vector<Var> vars;
-    for (const auto& m : ms)
-      for (const Var v : vars_of(m))
-        if (std::find(vars.begin(), vars.end(), v) == vars.end()) vars.push_back(v);
-    std::sort(vars.begin(), vars.end());
-
-    const int n = static_cast<int>(used.size());
-    for (const auto* c : used) b.members.push_back(c->id);
-    b.worlds = WorldSet(n);
-    State s;
-    std::vector<double> w(static_cast<std::size_t>(n));
-    auto rec = [&](auto&& self, std::size_t k) -> void {
-      if (k == vars.size()) {
-        // Halves: H1 ≤ H and A1 ≤ A where both are present.
-        auto ok = [&](Var half, Var full) {
-          const bool hv = std::find(vars.begin(), vars.end(), half) != vars.end();
-          return !hv || s.lo[static_cast<int>(half)] <= s.hi[static_cast<int>(full)];
-        };
-        if (!ok(Var::H1, Var::H) || !ok(Var::A1, Var::A)) return;
-        for (int i = 0; i < n; ++i) w[static_cast<std::size_t>(i)] = payoff(ms[static_cast<std::size_t>(i)], s);
-        b.worlds.add(w);
-        return;
-      }
-      const Var v = vars[k];
-      const int top = bucket_max(v, ms);
-      for (int x = 0; x <= top + 1; ++x) {
-        s.lo[static_cast<int>(v)] = x;
-        s.hi[static_cast<int>(v)] = x <= top ? x : kInf;
-        self(self, k + 1);
-      }
-    };
-    rec(rec, 0);
-    std::vector<const std::string*> rules;
-    for (const auto* c : used) rules.push_back(&c->rules);
-    if (add_void_world(rules, b.worlds)) b.notes.push_back("void world");
-    b.worlds.normalize();
-    b.relations = derive_pairwise(b);
-    out.push_back(std::move(b));
+    out.push_back(grid_block(Layer::L2, b.id, std::move(used), std::move(ms), limits, std::move(b.notes)));
+    continue;
   }
   return out;
 }

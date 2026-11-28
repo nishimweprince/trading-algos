@@ -65,6 +65,12 @@ struct GridLimits {
   int max_members = 48;
 };
 
+// A score-grid block over typed markets of one match (any venues): the state
+// cap, the grid's worlds, the void world from the members' rules, and the
+// pairwise relations. L2 and L4 (cross-venue soccer) both use it.
+Block grid_block(Layer layer, std::string id, std::vector<const model::Contract*> used, std::vector<SportsMarket> ms,
+                 const GridLimits& limits, std::vector<std::string> notes = {});
+
 // One block per match (contracts sharing an event_id with a parseable title).
 std::vector<Block> build_l2(const std::vector<model::Contract>& contracts, const GridLimits& limits = {});
 

@@ -15,6 +15,7 @@ void Detector::add_blocks(std::vector<rel::Block> blocks) {
   for (auto& b : blocks) {
     const int cap = b.layer == rel::Layer::L1 ? cfg_.max_block_l1
                     : b.layer == rel::Layer::L2 ? cfg_.max_block_l2
+                    : b.layer == rel::Layer::L4 ? cfg_.max_block_l4
                                                 : cfg_.max_block_l3;
     bool known = true;
     for (const auto& m : b.members) known = known && contracts_.count(m);

@@ -85,6 +85,7 @@ bool parse_gamma_market(const json::Value& m, Contract& c, std::string& error) {
   c.tick = m["orderPriceMinTickSize"].number_or(0.01);
   c.min_size = m["orderMinSize"].number_or(5);
   c.end_unix = unix_of(m["endDate"]);
+  c.created_unix = unix_of(m["startDate"]);
   const auto events = m["events"];
   if (events.is_array() && events.size() > 0) {
     c.event_id = str(events.at(0)["id"]);
