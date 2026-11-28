@@ -55,8 +55,8 @@ pre-registered parameters (the defaults).
 
 `sxp-venues` records Polymarket, Matchbook, Kalshi, Polymarket US, the SX tape and
 (with `SMARKETS_SESSION`) Smarkets. It scores cross-venue windows and SX hedge quality,
-and serves `GET /api/summary` on 127.0.0.1:8097. The probe page shows it in its Venues
-section (proxied as `/api/venues`). It is a separate process so enabling a venue never
+and serves `GET /api/summary` on 127.0.0.1:8099. The probe page shows it in its Venues
+section (proxied as `/api/venues`; the probe unit passes `--venues-port 8099`, since 8097/8098 are taken by cmb-kalshi on this host). It is a separate process so enabling a venue never
 restarts the M0 recording. See [VENUES.md](VENUES.md) for the evaluation.
 
 ```bash
@@ -72,7 +72,7 @@ build stamp `SXP_BUILD` in `/etc/sx-paper.env`.
 | Unit | What | Limits | Data |
 |---|---|---|---|
 | `sx-paper-probe` | M0 recorder + status page **127.0.0.1:8096** | CPU 1, Nice 10, CPUQuota 90%, 2G | `/opt/sx-paper/data/probe/live-*` |
-| `sx-paper-venues` | Cross-venue feeds + API 127.0.0.1:8097 | CPU 1, Nice 15, CPUQuota 60%, 1.5G | `/opt/sx-paper/data/venues/live-*` |
+| `sx-paper-venues` | Cross-venue feeds + API 127.0.0.1:8099 (`--scan-s 2 --game-scan-s 5`) | CPU 1, Nice 19, CPUQuota 60%, 1.5G | `/opt/sx-paper/data/venues/live-*` |
 
 The pages are on loopback only (the host firewall is off):
 

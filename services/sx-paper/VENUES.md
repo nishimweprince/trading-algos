@@ -12,7 +12,7 @@ available or openable: SX Bet, Polymarket (international), Matchbook, Smarkets.
 | **Fair-value and cross-venue references** (read-only) | Kalshi, Polymarket US; Matchbook doubles as a reference |
 | **Excluded** | Betfair (no account; app key needs a funded account), BETDAQ (brand bought by Matchbook in October 2026; service closed 21 October 2026; accounts did not transfer), US-only exchanges (KYC) |
 
-All six venues in the table below are recorded by `sx-paper-venues` (port 8097). Smarkets
+All six venues in the table below are recorded by `sx-paper-venues` (port 8099). Smarkets
 is built but stays off until a session exists. Its quotes are delayed without one, and
 delayed quotes are useless in-game.
 
