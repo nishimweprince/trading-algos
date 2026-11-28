@@ -305,7 +305,7 @@ function render(s) {
     { h: "Net per share", v: (r) => cents(r.net_c) }, { h: "t", v: (r) => fx(r.t, 2) },
   ], s.min_edge || [], "No shadow entries settled yet."));
   const ex = s.exits || {}, pr = ex.primary || {};
-  $("exits-note").textContent = `After each fill the book is fetched ${(ex.rows || []).map((r) => r.label).join(", ") || "1, 2, 5, 10, 20 and 30 s"} later and the position walked into the bid (fee on both legs; any unsold remainder is held). Nothing is sold: every position is still held to settlement, so each row is paired with holding the same positions. Pre-registered: the ${fx((pr.delay_ms || 2000) / 1000, 0)} s exit nets more than 0 with t ≥ ${pr.need_t ?? 2} over ${pr.need ?? 300} settled fills — ${pr.have ?? 0} so far, ${pr.verdict || "collecting"}.`;
+  $("exits-note").textContent = `After each fill the book is fetched ${(ex.rows || []).map((r) => r.label).join(", ") || "1, 2, 5, 10, 20 and 30 s"} later and the position walked into the bid (fee on both legs; any unsold remainder is held). Nothing is sold: every position is still held to settlement, so each row is paired with holding the same positions. Pre-registered: the ${fx((pr.delay_ms || 10000) / 1000, 0)} s exit nets more than 0 with t ≥ ${pr.need_t ?? 2} over ${pr.need ?? 300} settled fills — ${pr.have ?? 0} so far, ${pr.verdict || "collecting"}.`;
   $("exits").replaceChildren(table([
     { h: "Exit after", v: (r) => r.label }, { h: "Fills", v: (r) => String(r.probes) },
     { h: "Fully sold", v: (r) => pct(r.full_rate) }, { h: "Shares sold", v: (r) => pct(r.sold_frac) },

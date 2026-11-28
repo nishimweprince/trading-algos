@@ -63,6 +63,51 @@ report one. `pu_window.fee_coef` and `pu_decision.fee_theta` record the rate use
 0.11 the fee is about 2.7¢ at p = 0.5, against 1.7¢ before, so fewer gaps clear 5¢.
 Epoch 3 (about 1.5 h at Θ = 0.0695) is superseded.
 
+## Epoch 8: the 10 s exit, pre-registered (2026-11-29)
+
+**Epoch 7 result.** At 287 of 300 settled fills (104 windows), the 2 s primary stood at
++0.39¢/share, t 0.99. It was +1.07¢, t 2.47, at 191 fills, so it will almost surely fail.
+
+| Exit after | Net per share | t | Fills |
+|---|---|---|---|
+| 1 s | −1.46¢ | −3.33 | 287 |
+| 5 s | +2.07¢ | 3.93 | 287 |
+| **10 s** | **+2.50¢** | **4.15** | 287 |
+| 20 s | +1.92¢ | 1.23 | 92 |
+| 30 s | +0.79¢ | 0.57 | 92 |
+| Hold to settlement | +2.57¢ | 0.93 | 287 |
+
+Polymarket US takes longer than 2 s to catch up to Kalshi, and the exit peaks near 10 s.
+Epoch 6's once-a-second data showed the same shape: about +2¢ from 5 to 30 s. The 10 s
+delay was chosen after seeing epoch 7, so it gets a fresh test.
+
+**Pre-registration (fixed before any epoch 8 data):**
+- **Rule under test (still paper):**
+  - Entry is unchanged: the 5¢ gate, a flat 10 shares, filled 150 ms after the decision.
+  - Exit: the whole position is walked into the bid **10 s after the fill**
+    (`PK_PU_EXIT_PRIMARY_MS=10000`), with the fee charged on both legs. Any unsold
+    remainder is held to settlement.
+- **Primary test:** net per share above 0 and window-clustered t ≥ 2.0, over **300 settled
+  epoch 8 fills**. No pooling with epoch 7, which is where 10 s was chosen. The page shows
+  collecting / pass / fail.
+- **Secondary, reported but not gating:**
+  - the 1, 2, 5, 20 and 30 s exits;
+  - exit minus hold (paired);
+  - fill rate by arrival delay;
+  - results by coin and by price band.
+- **Held fixed for the whole epoch:**
+  - the 150 ms paper arrival, which is conservative: the measured network floor is about
+    7–11 ms;
+  - the 5¢ to 15¢ gate;
+  - the flat 10 shares.
+  
+  Changing any of these ends the epoch.
+- **If it passes:** a live pilot once the Polymarket US API key exists. Trade 10 shares with
+  a real sell order at 10 s, compare live with paper daily, and size by book depth only
+  after they match.
+- **If it fails:** the exit idea is retired with the 2 s result, and the bot stays a paper
+  monitor.
+
 ## 20 and 30 s exit probes (2026-11-28, within epoch 7)
 
 `PK_PU_EXIT_DELAYS_MS` now defaults to 1, 2, 5, 10, 20 and 30 s. At 191 settled fills the
