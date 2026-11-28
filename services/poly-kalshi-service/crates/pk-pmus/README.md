@@ -65,21 +65,27 @@ Epoch 3 (about 1.5 h at Θ = 0.0695) is superseded.
 
 ## Epoch 8: the 10 s exit, pre-registered (2026-11-29)
 
-**Epoch 7 result.** At 287 of 300 settled fills (104 windows), the 2 s primary stood at
-+0.39¢/share, t 0.99. It was +1.07¢, t 2.47, at 191 fills, so it will almost surely fail.
+**Epoch 7 result (closed early).** The owner stopped epoch 7 at 290 of 300 settled fills
+(287 windows) on 2026-11-28 at 23:10Z. The 2 s primary was **not met**: +0.43¢/share,
+t 1.09. Ten more fills could not plausibly have lifted t to 2.
 
 | Exit after | Net per share | t | Fills |
 |---|---|---|---|
-| 1 s | −1.46¢ | −3.33 | 287 |
-| 5 s | +2.07¢ | 3.93 | 287 |
-| **10 s** | **+2.50¢** | **4.15** | 287 |
-| 20 s | +1.92¢ | 1.23 | 92 |
-| 30 s | +0.79¢ | 0.57 | 92 |
-| Hold to settlement | +2.57¢ | 0.93 | 287 |
+| 1 s | −1.49¢ | −3.44 | 290 |
+| 2 s (pre-registered) | +0.43¢ | 1.09 | 290 |
+| 5 s | +2.07¢ | 3.97 | 290 |
+| **10 s** | **+2.49¢** | **4.20** | 290 |
+| 20 s | +1.94¢ | 1.28 | 95 |
+| 30 s | +0.96¢ | 0.71 | 95 |
+| Hold to settlement | +2.80¢ | 1.02 | 290 |
 
 Polymarket US takes longer than 2 s to catch up to Kalshi, and the exit peaks near 10 s.
 Epoch 6's once-a-second data showed the same shape: about +2¢ from 5 to 30 s. The 10 s
-delay was chosen after seeing epoch 7, so it gets a fresh test.
+delay was chosen after seeing epoch 7, so it gets a fresh test. The final page snapshot
+is saved on the host at `/root/pmus-epoch7-final.json`.
+
+**Epoch 8 deployed** on 2026-11-28 at 23:10Z with `PK_PU_EPOCH=8`,
+`PK_PU_CAL_EPOCHS=4,5,6,7,8` and `PK_PU_EXIT_PRIMARY_MS=10000`.
 
 **Pre-registration (fixed before any epoch 8 data):**
 - **Rule under test (still paper):**
