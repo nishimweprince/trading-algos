@@ -120,6 +120,14 @@ Event Detector::solve_block(std::size_t bi, std::int64_t now_ns) {
   if (block.basket) mo.max_legs = 0;  // basket sales are exempt from the leg cap
   ev.direction = plain_basket ? solve_basket(prices, block.exhaustive) : solve_master(block.worlds, prices, mo);
   ev.pi = ev.direction.profit;
+  // L4 exists for cross-venue positions; a one-venue solution belongs to L1-L3.
+  if (block.cross_venue && ev.pi > cfg_.open_eps) {
+    bool p = false, k = false;
+    for (std::size_t i = 0; i < n; ++i)
+      if (ev.direction.buy[i] > 0 || ev.direction.sell[i] > 0)
+        (block.members[i].venue == model::Venue::P ? p : k) = true;
+    if (!(p && k)) ev.pi = 0;
+  }
   if (cfg_.brute_check && block.worlds.members() <= 12) {
     // Prop. 3: π > 0 iff no coherent price fits inside every [bid, ask].
     const bool arb = ev.pi > 1e-6;

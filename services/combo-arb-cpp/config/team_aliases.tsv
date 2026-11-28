@@ -1,0 +1,9 @@
+# Kalshi team name<TAB>Polymarket team name, for names normalization does not join.
+# Lines are normalized on load (lower case, FC/AFC/CF… dropped, & → and).
+Man City	Manchester City
+Man United	Manchester United
+Spurs	Tottenham Hotspur
+Wolves	Wolverhampton Wanderers
+Nottm Forest	Nottingham Forest
+PSG	Paris Saint-Germain
+Inter	Internazionale

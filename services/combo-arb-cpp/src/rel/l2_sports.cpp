@@ -342,7 +342,7 @@ Block grid_block(Layer layer, std::string id, std::vector<const model::Contract*
       for (const Var v : vars_of(m)) ++uses[v];
     double states = 1;
     for (const auto& [v, n] : uses) states *= bucket_max(v, ms) + 2;
-    if (states <= limits.max_states && static_cast<int>(ms.size()) <= limits.max_members) break;
+    if (states <= limits.max_states) break;
     if (uses.empty()) break;
     Var drop = uses.begin()->first;
     int least = uses.begin()->second;
@@ -362,6 +362,42 @@ Block grid_block(Layer layer, std::string id, std::vector<const model::Contract*
     used = std::move(keep_c);
     ms = std::move(keep_m);
   }
+  // Member cap: keep the most liquid kinds first (match result, totals,
+  // spreads, …), never by dropping a score variable.
+  if (static_cast<int>(ms.size()) > limits.max_members) {
+    auto rank = [](Kind k) {
+      switch (k) {
+        case Kind::win: return 0;
+        case Kind::total: return 1;
+        case Kind::spread: return 2;
+        case Kind::btts: return 3;
+        case Kind::team_total: return 4;
+        case Kind::ht_win: return 5;
+        case Kind::fh_total: return 6;
+        case Kind::exact_score: return 7;
+        default: return 8;
+      }
+    };
+    std::vector<std::size_t> order(ms.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+      // The other venue's markets first in mixed blocks (they are why L4 exists).
+      const bool kx = used[x]->id.venue == model::Venue::K, ky = used[y]->id.venue == model::Venue::K;
+      if (kx != ky) return kx;
+      return rank(ms[x].kind) < rank(ms[y].kind);
+    });
+    order.resize(static_cast<std::size_t>(limits.max_members));
+    std::sort(order.begin(), order.end());
+    std::vector<const model::Contract*> keep_c;
+    std::vector<SportsMarket> keep_m;
+    for (const auto i : order) {
+      keep_c.push_back(used[i]);
+      keep_m.push_back(ms[i]);
+    }
+    b.notes.push_back("member cap: kept " + std::to_string(order.size()) + " of " + std::to_string(ms.size()));
+    used = std::move(keep_c);
+    ms = std::move(keep_m);
+  }
   if (used.size() < 2) {
     b.notes.push_back("fewer than 2 usable markets");
     return b;
@@ -375,6 +411,50 @@ Block grid_block(Layer layer, std::string id, std::vector<const model::Contract*
   const int n = static_cast<int>(used.size());
   for (const auto* c : used) b.members.push_back(c->id);
   b.worlds = WorldSet(n);
+  // A state world can leave payoffs open (an overflow bucket). Members with the
+  // same market definition (e.g. one venue's "Everton win" and the other's)
+  // are the same function of the same unknown score, so they take one value
+  // together: such worlds are expanded per group of identical definitions.
+  // Distinct definitions stay independent, which is conservative.
+  auto same_def = [&](std::size_t i, std::size_t j) {
+    const auto &x = ms[i], &y = ms[j];
+    return x.kind == y.kind && x.team == y.team && x.over == y.over && x.line == y.line && x.sh == y.sh && x.sa == y.sa;
+  };
+  auto add_state = [&](const std::vector<double>& world) {
+    std::vector<int> group(world.size(), -1);
+    std::vector<std::size_t> reps;
+    for (std::size_t i = 0; i < world.size(); ++i) {
+      if (world[i] != kFree) continue;
+      for (std::size_t g = 0; g < reps.size() && group[i] < 0; ++g)
+        if (same_def(reps[g], i)) group[i] = static_cast<int>(g);
+      if (group[i] < 0) {
+        group[i] = static_cast<int>(reps.size());
+        reps.push_back(i);
+      }
+    }
+    // A group of one is already exact as kFree (worst case per side); only
+    // groups of identical definitions need a shared value.
+    std::vector<int> size(reps.size(), 0);
+    for (const int g : group)
+      if (g >= 0) ++size[static_cast<std::size_t>(g)];
+    std::vector<int> shared_index(reps.size(), -1);
+    int shared = 0;
+    for (std::size_t g = 0; g < reps.size(); ++g)
+      if (size[g] > 1) shared_index[g] = shared++;
+    if (shared == 0 || shared > 8) {
+      b.worlds.add(world);
+      return;
+    }
+    for (auto& g : group)
+      if (g >= 0) g = shared_index[static_cast<std::size_t>(g)];
+    reps.resize(static_cast<std::size_t>(shared));
+    std::vector<double> x = world;
+    for (std::size_t mask = 0; mask < (std::size_t{1} << reps.size()); ++mask) {
+      for (std::size_t i = 0; i < world.size(); ++i)
+        if (group[i] >= 0) x[i] = (mask >> static_cast<unsigned>(group[i])) & 1U ? 1.0 : 0.0;
+      b.worlds.add(x);
+    }
+  };
   State s;
   std::vector<double> w(static_cast<std::size_t>(n));
   auto rec = [&](auto&& self, std::size_t k) -> void {
@@ -386,7 +466,7 @@ Block grid_block(Layer layer, std::string id, std::vector<const model::Contract*
       };
       if (!ok(Var::H1, Var::H) || !ok(Var::A1, Var::A)) return;
       for (int i = 0; i < n; ++i) w[static_cast<std::size_t>(i)] = payoff(ms[static_cast<std::size_t>(i)], s);
-      b.worlds.add(w);
+      add_state(w);
       return;
     }
     const Var v = vars[k];
@@ -398,9 +478,45 @@ Block grid_block(Layer layer, std::string id, std::vector<const model::Contract*
     }
   };
   rec(rec, 0);
-  std::vector<const std::string*> rules;
-  for (const auto* c : used) rules.push_back(&c->rules);
-  if (add_void_world(rules, b.worlds)) b.notes.push_back("void world");
+  // Rule-defined worlds beyond the played score (PLAN §6.7), read per member:
+  //  (a) an awarded result that differs from the score as played: markets
+  //      following the award sit at a state, BTTS-style markets pay 0.5;
+  //  (b) abandonment where Kalshi settles undetermined markets at a "fair
+  //      price": its members are kFree over any state (L4 only);
+  //  (c) no result at all: each member pays its rule-stated value.
+  const std::size_t played = b.worlds.size();
+  std::vector<std::size_t> awarded, fair;
+  for (std::size_t i = 0; i < used.size(); ++i) {
+    if (awarded_result_50_50(used[i]->rules)) awarded.push_back(i);
+    if (used[i]->id.venue == model::Venue::K && fair_price_settlement(used[i]->rules)) fair.push_back(i);
+  }
+  for (std::size_t k = 0; k < played && (!awarded.empty() || !fair.empty()); ++k) {
+    std::vector<double> base(b.worlds.world(k), b.worlds.world(k) + n);
+    if (!awarded.empty()) {
+      auto a = base;
+      for (const auto i : awarded) a[i] = 0.5;
+      b.worlds.add(a);
+    }
+    if (!fair.empty()) {
+      auto f = base;
+      for (const auto i : fair) f[i] = kFree;
+      b.worlds.add(f);
+    }
+  }
+  if (!awarded.empty()) b.notes.push_back("awarded-result worlds");
+  if (!fair.empty()) b.notes.push_back("fair-price abandonment worlds");
+  bool any = false;
+  std::vector<double> none(static_cast<std::size_t>(n), kFree);
+  for (std::size_t i = 0; i < used.size(); ++i) {
+    if (!mentions_no_result(used[i]->rules)) continue;
+    any = true;
+    const bool zz = ms[i].kind == Kind::exact_score && ms[i].sh == 0 && ms[i].sa == 0;
+    none[i] = no_result_value(used[i]->rules, zz);
+  }
+  if (any) {
+    b.worlds.add(none);
+    b.notes.push_back("no-result world");
+  }
   b.worlds.normalize();
   b.relations = derive_pairwise(b);
   return b;

@@ -136,16 +136,76 @@ std::string lower(const std::string& s) {
 }
 }  // namespace
 
+namespace {
+// Sentences of the rules that state what happens with no result.
+std::vector<std::string> no_result_sentences(const std::string& rules) {
+  const std::string t = lower(rules);
+  std::vector<std::string> out;
+  std::size_t start = 0;
+  while (start < t.size()) {
+    std::size_t end = t.find_first_of(".\n", start);
+    if (end == std::string::npos) end = t.size();
+    const std::string sentence = t.substr(start, end - start);
+    start = end + 1;
+    const bool trigger = sentence.find("cancel") != std::string::npos || sentence.find("postpone") != std::string::npos ||
+                         sentence.find("does not start") != std::string::npos ||
+                         sentence.find("in any other case") != std::string::npos ||
+                         sentence.find("no official result") != std::string::npos;
+    if (trigger && (sentence.find("resolve") != std::string::npos || sentence.find("settle") != std::string::npos))
+      out.push_back(sentence);
+  }
+  return out;
+}
+}  // namespace
+
+bool mentions_no_result(const std::string& rules) {
+  const std::string t = lower(rules);
+  for (const char* k : {"cancel", "postpone", "abandon", "void", "50-50", "50/50", "fair price"})
+    if (t.find(k) != std::string::npos) return true;
+  return false;
+}
+
+double no_result_value(const std::string& rules, bool zero_zero) {
+  const auto sentences = no_result_sentences(rules);
+  if (sentences.empty()) return kFree;
+  double value = -2;  // unset
+  for (const auto& s : sentences) {
+    double v = kFree;
+    if (s.find("fair price") != std::string::npos || s.find("fair market price") != std::string::npos) v = kFree;
+    else if (s.find("50-50") != std::string::npos || s.find("50/50") != std::string::npos) v = 0.5;
+    else if (s.find("resolve to \"no\"") != std::string::npos || s.find("resolve to \"under\"") != std::string::npos) v = 0.0;
+    else if (s.find("resolve to \"yes\"") != std::string::npos || s.find("resolve to \"over\"") != std::string::npos) v = 1.0;
+    else if (s.find("resolve to \"0-0\"") != std::string::npos) v = zero_zero ? 1.0 : 0.0;
+    if (value == -2) value = v;
+    else if (value != v) return kFree;  // the sentences disagree
+  }
+  return value == -2 ? kFree : value;
+}
+
+bool awarded_result_50_50(const std::string& rules) {
+  const std::string t = lower(rules);
+  const auto at = t.find("result awarded that differs from the score as played");
+  return at != std::string::npos && t.find("50-50", at) != std::string::npos;
+}
+
+bool fair_price_settlement(const std::string& rules) {
+  const std::string t = lower(rules);
+  return t.find("fair price") != std::string::npos || t.find("fair market price") != std::string::npos;
+}
+
 bool add_void_world(const std::vector<const std::string*>& rules, WorldSet& worlds) {
   bool any = false;
   std::vector<double> world(rules.size(), kFree);
   for (std::size_t i = 0; i < rules.size(); ++i) {
-    const std::string t = lower(*rules[i]);
-    const bool fifty = t.find("50-50") != std::string::npos || t.find("50/50") != std::string::npos;
-    const bool voidable = fifty || t.find("cancel") != std::string::npos || t.find("postpone") != std::string::npos ||
-                          t.find("void") != std::string::npos;
-    if (voidable) any = true;
-    if (fifty) world[i] = 0.5;
+    if (!mentions_no_result(*rules[i])) continue;
+    any = true;
+    world[i] = no_result_value(*rules[i]);
+    // "50-50" stated without a full sentence match (older/short rules).
+    if (world[i] == kFree) {
+      const std::string t = lower(*rules[i]);
+      const bool fifty = t.find("50-50") != std::string::npos || t.find("50/50") != std::string::npos;
+      if (fifty && !fair_price_settlement(*rules[i])) world[i] = 0.5;
+    }
   }
   if (!any) return false;
   worlds.add(world);

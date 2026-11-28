@@ -13,6 +13,7 @@
 #include "cmb/common/json.hpp"
 #include "cmb/detect/detector.hpp"
 #include "cmb/io/journal.hpp"
+#include "cmb/rel/l4_cross.hpp"
 
 // Replay of a recording (PLAN §10.2, M4): catalog and book events, in order,
 // through the same detector the live apps use. One JSON object per line:
@@ -60,6 +61,8 @@ class Replay {
   void finish();
 
   detect::Detector& detector() noexcept { return detector_; }
+  // Team aliases for L4 pairing (config/team_aliases.tsv); set before "build".
+  void set_team_aliases(rel::TeamAliases aliases) { aliases_ = std::move(aliases); }
   [[nodiscard]] const LatencyStats& latency() const noexcept { return latency_; }
   [[nodiscard]] std::int64_t now() const noexcept { return now_; }
   std::uint64_t book_agree = 0, book_disagree = 0;
@@ -86,6 +89,7 @@ class Replay {
   void evaluate();
 
   std::vector<model::Contract> catalog_;
+  rel::TeamAliases aliases_;
   LatencyStats latency_;
   std::int64_t now_ = 0;
   std::int64_t batch_exch_ = -1;

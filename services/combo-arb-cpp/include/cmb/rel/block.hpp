@@ -20,6 +20,7 @@ struct Block {
   WorldSet worlds;
   bool basket = false;      // L1 group: closed form, exempt from the leg cap
   bool exhaustive = false;  // basket is a partition (buy side licensed)
+  bool cross_venue = false; // L4: act only on portfolios with legs on both venues
   std::vector<std::string> notes;  // exclusions and downgrades, for the catalog report
 };
 

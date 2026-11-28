@@ -46,9 +46,24 @@ bool enumerate_rows(int n, const std::vector<Row>& rows, WorldSet& out, std::siz
 // Whether every world satisfies every row (kFree checked at both ends).
 [[nodiscard]] bool rows_hold(const std::vector<Row>& rows, const WorldSet& worlds);
 
+// What a contract pays if its game/event has no result (cancelled, not
+// started in time, abandoned without a result), read from its own rules:
+//   "resolve 50-50" → 0.5; resolve to "No"/"Under" → 0; "Yes"/"Over" → 1;
+//   "resolve to "0-0"" → 1 for the 0-0 exact-score market (`zero_zero`), else 0;
+//   Kalshi "fair price", or anything unclear → kFree.
+// Every no-result sentence of the rules must agree, or the answer is kFree.
+[[nodiscard]] double no_result_value(const std::string& rules, bool zero_zero = false);
+// Rules naming any no-result case at all (cancel, postpone, abandon, void).
+[[nodiscard]] bool mentions_no_result(const std::string& rules);
+// Polymarket BTTS-style: "a result awarded that differs from the score as
+// played … 50-50" (the other markets follow the awarded score).
+[[nodiscard]] bool awarded_result_50_50(const std::string& rules);
+// Kalshi: unresolved markets "settle at the fair price" on cancellation or abandonment.
+[[nodiscard]] bool fair_price_settlement(const std::string& rules);
+
 // A void/cancel world from rule text (PLAN §6.7): added if any member's rules
-// allow cancellation or postponement. Members whose rules say 50-50 pay 0.5;
-// every other member is kFree. Returns whether a world was added.
+// name a no-result case; each member pays its no_result_value (kFree when its
+// rules say nothing usable). Returns whether a world was added.
 bool add_void_world(const std::vector<const std::string*>& rules, WorldSet& worlds);
 
 }  // namespace cmb::rel

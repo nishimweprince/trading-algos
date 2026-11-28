@@ -147,6 +147,8 @@ bool parse_kalshi_event(const json::Value& root, double fee_mult, std::vector<Co
     if (me) c.group_id = event_ticker;
     c.collateral_return_type = str(ev["collateral_return_type"]);
     c.question = str(m["title"]);
+    c.event_title = str(ev["title"]);
+    c.expected_exp_unix = unix_of(m["expected_expiration_time"]);
     c.group_item = str(m["yes_sub_title"]);
     c.rules = str(m["rules_primary"]) + "\n" + str(m["rules_secondary"]);
     c.rules_hash = fnv1a64(c.rules);

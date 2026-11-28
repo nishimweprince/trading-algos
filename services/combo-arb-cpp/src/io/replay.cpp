@@ -8,6 +8,7 @@
 #include "cmb/rel/l1_groups.hpp"
 #include "cmb/rel/l2_sports.hpp"
 #include "cmb/rel/l3_parsers.hpp"
+#include "cmb/rel/l4_cross.hpp"
 
 namespace cmb::io {
 
@@ -157,6 +158,7 @@ void Replay::build() {
   std::vector<rel::Block> blocks = rel::build_l1(catalog_, {});
   for (auto& b : rel::build_l2(catalog_)) blocks.push_back(std::move(b));
   for (auto& b : rel::build_l3a(catalog_)) blocks.push_back(std::move(b));
+  for (auto& b : rel::build_l4(catalog_, aliases_)) blocks.push_back(std::move(b));
   detector_.add_contracts(catalog_);
   if (journal_) {
     for (const auto& b : blocks) {
