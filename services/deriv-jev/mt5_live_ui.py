@@ -6,12 +6,27 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time
 from types import SimpleNamespace
 
 import rpyc
+
+
+# Gains green, losses red (every dashboard): a cell or headline whose text is a signed,
+# non-zero number ("+1.20", "$-3.00", "-0.4R", "+2.1%") gets class pos or neg. Prices,
+# lots and counts are never signed, so they stay neutral; zero stays neutral.
+_SIGNED = re.compile(r'^\$?([+\-\u2212])\$?(\d[\d,]*(?:\.\d+)?)')
+
+
+def tone(text):
+    m = _SIGNED.match(str(text).strip())
+    if not m or float(m.group(2).replace(',', '')) == 0:
+        return ''
+    return ' class="pos"' if m.group(1) == '+' else ' class="neg"'
+
 
 BASE = Path(__file__).resolve().parent
 CONFIG = json.loads((BASE / 'config.json').read_text())
@@ -105,7 +120,7 @@ def table(headers, rows, empty):
         return f'<p class="muted">{html.escape(empty)}</p>'
     labels = [html.escape(label, quote=True) for label in headers]
     cells = ''.join(
-        '<tr>' + ''.join(f'<td data-label="{label}">{html.escape(str(value))}</td>'
+        '<tr>' + ''.join(f'<td data-label="{label}"{tone(value)}>{html.escape(str(value))}</td>'
                          for label, value in zip(labels, row)) + '</tr>'
         for row in rows
     )
@@ -126,7 +141,7 @@ def group_summary(broker, runners):
         amounts = ''
         for metric, description in [('realized', 'Net deal P&L · last 7 days'), ('floating', 'Open P&L')]:
             value = f'{totals[metric]:+,.2f} {currency}' if totals else 'Unavailable'
-            amounts += f'<div><dt>{html.escape(description)}</dt><dd>{value}</dd></div>'
+            amounts += f'<div><dt>{html.escape(description)}</dt><dd{tone(value)}>{value}</dd></div>'
         groups.append(f'<section class="summary"><h2>{label}</h2><p class="muted">{html.escape(status)}</p>'
                       f'<dl>{amounts}</dl></section>')
     return '<div class="summaries">' + ''.join(groups) + '</div>'
@@ -165,11 +180,12 @@ def page(state):
 <title>Deriv MT5 Live</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;display=swap">
 <style>
-:root {{ color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959;
+:root {{ color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959; --pos:#1a7f4b; --neg:#c62828;
   background:var(--bg); color:var(--text); font:13px/1.55 "DM Sans",system-ui,sans-serif; }}
 @media (prefers-color-scheme:dark) {{
-  :root {{ --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; }}
+  :root {{ --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; --pos:#4cc38a; --neg:#ff6b6b; }}
 }}
+.pos {{ color:var(--pos); }} .neg {{ color:var(--neg); }}
 ::selection {{ background:var(--text); color:var(--bg); }}
 * {{ box-sizing:border-box; }}
 body {{ max-width:1120px; margin:auto; padding:clamp(18px,5vw,52px) clamp(14px,4vw,38px); }}

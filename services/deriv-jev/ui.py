@@ -5,11 +5,11 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>deriv-jev</title>
 <style>
-:root{--bg:#fff;--fg:#1a1a1a;--mut:#6b6b6b;--faint:#9a9a9a;--line:#e8e8e6;--soft:#f6f6f4;--pos:#1a7f4b;--neg:#c2410c;--warn:#8a6100;
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#6b6b6b;--faint:#9a9a9a;--line:#e8e8e6;--soft:#f6f6f4;--pos:#1a7f4b;--neg:#c62828;--warn:#8a6100;
  --c1:#2f6fdf;--c2:#1a8f6a;--c3:#b7791f;--c4:#8a4fd6;--c5:#d1495b}
-[data-theme=dark]{--bg:#111213;--fg:#e8e8e6;--mut:#9b9b98;--faint:#6f6f6c;--line:#262728;--soft:#18191a;--pos:#4cc38a;--neg:#f0845c;--warn:#d9a441;
+[data-theme=dark]{--bg:#111213;--fg:#e8e8e6;--mut:#9b9b98;--faint:#6f6f6c;--line:#262728;--soft:#18191a;--pos:#4cc38a;--neg:#ff6b6b;--warn:#d9a441;
  --c1:#6b9ef5;--c2:#4cc3a0;--c3:#d9a441;--c4:#b48af0;--c5:#ec7a89}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111213;--fg:#e8e8e6;--mut:#9b9b98;--faint:#6f6f6c;--line:#262728;--soft:#18191a;--pos:#4cc38a;--neg:#f0845c;--warn:#d9a441;
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111213;--fg:#e8e8e6;--mut:#9b9b98;--faint:#6f6f6c;--line:#262728;--soft:#18191a;--pos:#4cc38a;--neg:#ff6b6b;--warn:#d9a441;
  --c1:#6b9ef5;--c2:#4cc3a0;--c3:#d9a441;--c4:#b48af0;--c5:#ec7a89}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}

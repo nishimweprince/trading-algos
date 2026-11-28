@@ -7,6 +7,19 @@ tick (first exit-side tick at 4 ATR in favour after the fill) is found once from
 events and the tick-level ones have the same lag measure."""
 import datetime as dt, html, logging, os, re, sqlite3, threading, time
 import rpyc
+
+
+# Gains green, losses red (every dashboard): a cell or headline whose text is a signed,
+# non-zero number ("+1.20", "$-3.00", "-0.4R", "+2.1%") gets class pos or neg. Prices,
+# lots and counts are never signed, so they stay neutral; zero stays neutral.
+_SIGNED = re.compile(r'^\$?([+\-\u2212])\$?(\d[\d,]*(?:\.\d+)?)')
+
+
+def tone(text):
+    m = _SIGNED.match(str(text).strip())
+    if not m or float(m.group(2).replace(',', '')) == 0:
+        return ''
+    return ' class="pos"' if m.group(1) == '+' else ' class="neg"'
 IC_DIR = os.path.dirname(os.path.abspath(__file__))
 IC_LOG, IC_DB = os.path.join(IC_DIR, 'logs', 'ic_m8.log'), os.path.join(IC_DIR, 'data', 'ic_m8.db')
 IC_SYM = {709001: 'Boom1000', 709002: 'Boom1000', 709003: 'Boom1000', 709004: 'Jump50'}
@@ -122,7 +135,7 @@ def render(table):
                  ('Ended at break-even', f'{sum(1 for r in O if abs(r) < 0.05)}/{len(O)}' if O else '—'),
                  ('Avg result', f'{sum(O) / len(O):+.2f}R' if O else '—')]
         return (f'<section class="summary"><h2>{html.escape(title)}</h2><p class="muted">{html.escape(note)}</p><dl>'
-                + ''.join(f'<div><dt>{a}</dt><dd>{b}</dd></div>' for a, b in items) + '</dl></section>')
+                + ''.join(f'<div><dt>{a}</dt><dd{tone(b)}>{b}</dd></div>' for a, b in items) + '</dl></section>')
     since = dt.datetime.fromtimestamp(BE_TICK_SINCE, dt.timezone.utc)
     cards = card('tick', 'Tick-level (current)', f'Since {since:%b %d %H:%M} UTC') + card('minute', 'Once a minute (before)', f'Before {since:%b %d %H:%M} UTC')
     health = ic['error'] or (f"IC broker data updated {time.time() - ic['at']:.0f} s ago" if ic['at'] else 'Loading IC broker data')

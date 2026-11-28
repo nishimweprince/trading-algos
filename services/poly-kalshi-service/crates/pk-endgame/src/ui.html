@@ -7,11 +7,12 @@
 <title>Polymarket Endgame</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;display=swap">
 <style>
-:root { color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959;
+:root { color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959; --pos:#1a7f4b; --neg:#c62828;
   background:var(--bg); color:var(--text); font:13px/1.55 "DM Sans",system-ui,sans-serif; }
 @media (prefers-color-scheme:dark) {
-  :root { --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; }
+  :root { --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; --pos:#4cc38a; --neg:#ff6b6b; }
 }
+.pos { color:var(--pos); } .neg { color:var(--neg); }
 ::selection { background:var(--text); color:var(--bg); }
 * { box-sizing:border-box; }
 body { max-width:1120px; margin:auto; padding:clamp(18px,5vw,52px) clamp(14px,4vw,38px); }
@@ -76,6 +77,18 @@ const usd = (x) => num(x) ? (x > 0 ? "+" : x < 0 ? "-" : "+") + Math.abs(x).toFi
 const cents = (x) => num(x) ? (x > 0 ? "+" : x < 0 ? "-" : "+") + Math.abs(x).toFixed(2) + "¢" : "—";
 const pct = (x, d = 0) => num(x) ? (100 * x).toFixed(d) + "%" : "—";
 const fx = (x, d) => num(x) ? x.toFixed(d) : "—";
+// Gains green, losses red: after each render, a td or dd whose text is a signed,
+// non-zero number ("+1.20 USD", "-0.40¢", "+2.31") gets class pos or neg. Prices,
+// counts and ages are never signed, so they stay neutral; zero stays neutral.
+const SIGNED = /^\$?([+\-\u2212])\$?(\d[\d,]*(?:\.\d+)?)/;
+function tone(root = document) {
+  root.querySelectorAll("td, dd").forEach((e) => {
+    e.classList.remove("pos", "neg");
+    const m = SIGNED.exec(e.textContent.trim());
+    if (m && parseFloat(m[2].replace(/,/g, "")) !== 0) e.classList.add(m[1] === "+" ? "pos" : "neg");
+  });
+}
+const sg = (x, d) => num(x) ? (x > 0 ? "+" : "") + x.toFixed(d) : "—";
 const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const p2 = (n) => String(n).padStart(2, "0");
 const utc = (ms) => { const d = new Date(ms); return `${MON[d.getUTCMonth()]} ${d.getUTCDate()} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`; };
@@ -114,7 +127,7 @@ const ROWS = (first) => [
   { h: first, v: (r) => r.label },
   { h: "Positions", v: (r) => String(r.n) },
   { h: "Net per share", v: (r) => cents(r.net_c) },
-  { h: "t", v: (r) => fx(r.t, 2) },
+  { h: "t", v: (r) => sg(r.t, 2) },
   { h: "P&L", v: (r) => usd(r.pnl) },
 ];
 
@@ -201,7 +214,7 @@ function render(s) {
   pairs("results", [
     ["Net P&L after fees", usd(all.pnl)],
     ["Net per share", cents(all.net_c)],
-    ["t (window-clustered)", fx(all.t, 2)],
+    ["t (window-clustered)", sg(all.t, 2)],
   ]);
   $("today-note").textContent = `${k.decisions || 0} decisions in total · fill rate ${pct(k.fill_rate)}`;
   pairs("today", [
@@ -216,7 +229,7 @@ function render(s) {
     ["Settled", `${k.settled || 0} / ${g.settled.need}`],
     ["Days", `${fx(g.days.have, 1)} / ${g.days.need}`],
     ["US hours", `${g.us_hours.have || 0} / 30`],
-    ["Edge t", `${fx(all.t, 2)} / ${g.edge.need_t}`],
+    ["Edge t", `${sg(all.t, 2)} / ${g.edge.need_t}`],
     ["TWAP match", `${pct(g.agree.have, 2)} / 99%`],
   ]);
   const c = live.counters || {};
@@ -260,7 +273,7 @@ function render(s) {
   $("kg").replaceChildren(table([
     { h: "Exit", v: (r) => KG_NAMES[r.label] || (r.delay_ms != null ? `Exit at ${fx(r.delay_ms / 1000, 0)} s` : r.label) },
     { h: "Positions", v: (r) => String(r.n) }, { h: "Net per share", v: (r) => cents(r.net_c) },
-    { h: "t", v: (r) => fx(r.t, 2) }, { h: "P&L", v: (r) => usd(r.pnl) },
+    { h: "t", v: (r) => sg(r.t, 2) }, { h: "P&L", v: (r) => usd(r.pnl) },
   ], kg.rows || [], "No settled Kalshi-lead positions yet."));
   $("kg-gates").replaceChildren(table([
     { h: "Last gate", v: (r) => r.gate }, { h: "Windows", v: (r) => String(r.n) },
@@ -270,7 +283,7 @@ function render(s) {
     { h: "Rule", v: (r) => SHADOW_NAMES[r.label] || r.label }, { h: "Decisions", v: (r) => String(r.decisions ?? "—") },
     { h: "Fill rate", v: (r) => r.fill_rate != null ? `${fx(100 * r.fill_rate, 0)}%` : "—" },
     { h: "Settled", v: (r) => String(r.n) }, { h: "Net per share", v: (r) => cents(r.net_c) },
-    { h: "t", v: (r) => fx(r.t, 2) }, { h: "P&L", v: (r) => usd(r.pnl) },
+    { h: "t", v: (r) => sg(r.t, 2) }, { h: "P&L", v: (r) => usd(r.pnl) },
   ], s.shadows || [], "No shadow entries yet."));
   $("by-asset").replaceChildren(table(ROWS("Coin"), s.by_asset || [], "No settled positions yet."));
   $("by-left").replaceChildren(table(ROWS("Seconds left"), s.by_left || [], "No settled positions yet."));
@@ -281,6 +294,7 @@ function render(s) {
   $("gates24").replaceChildren(table([
     { h: "Last gate", v: (r) => GATE_NAMES[r.gate] || r.gate }, { h: "Windows", v: (r) => String(r.n) },
   ], s.gates_24h || [], "No windows closed yet."));
+  tone();
 }
 
 let last = null;
