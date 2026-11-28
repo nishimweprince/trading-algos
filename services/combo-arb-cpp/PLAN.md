@@ -5,7 +5,9 @@ Combinatorial arbitrage across logically related prediction-market contracts on
 *Combinatorial Arbitrage in Prediction Markets*, arXiv 2610.23517v4 (25 Oct 2026),
 and written as a standalone C++20 application.
 
-Status: plan only (2026-11-28). Nothing below has been built yet.
+Status (2026-11-28): **offline core and paper side built** (M0, M2 partly, M4,
+M5 paper side). See §16 for what exists, what changed from this plan, and what
+is next.
 
 ---
 
@@ -834,3 +836,57 @@ Rough effort: M0–M5 about 3 weeks; M6–M9 about 2–3 weeks. The paper gate t
    - Kalshi demo key for M5 order-code tests.
    - Dublin host: reuse 34.244.47.208 or provision new, at M10.
    - Kalshi trading key and funding, at M10 (only for layers that pass).
+
+---
+
+## 16. Build status (2026-11-28)
+
+| Milestone | State |
+|---|---|
+| M0 | **Done, offline core.** CMake presets, HiGHS v1.11.0, `ctest`. Only `json` was forked from pkm so far. `net`, `http`, `ws`, `crypto`, `eip712`, `presign` and the feed sessions come with M1/M3/M5-live, where they are used. |
+| M1 | **Parsing only.** Gamma pages and Kalshi events into `Contract`, tested on fixtures. The HTTP fetchers, raw store and catalog report are not built. |
+| M2 | **L1 (both venues) and L2 soccer built**, with void worlds and admission checks (Φ ≠ ∅, rows hold, historical check, rules-hash suspension). Open: the 30-day historical check over resolved soccer needs M1 data. |
+| M3 | Not started (feeds, recorder, cgroup cap). |
+| M4 | **Done offline.** Detector, sizing, ledger, windows, `cmb_replay`. The 10k-block cross-check gives 0 mismatches. Replay is byte-identical across runs. Latency below. |
+| M5 | **Paper side done.** `paper_sim` (instant, delayed, delayed-50, trade-tape check), leg policy, risk, kill, journal and status. Not built: `live_kalshi`, `live_poly`, the link, Kalshi demo tests, and the Polymarket signing check. |
+| M6 | Partly: the tripwire is tested by injecting a false relation in replay. L3a parsers are not started. |
+| M7–M10 | Not started. |
+
+**Changes from this plan, made while building:**
+- **Book storage.** Sorted vectors per side, not pkm's fixed 10,001-slot
+  arrays (about 160 KB per book, around 24 GB at 152k markets).
+- **FREE payoffs.** "Free in [0,1]" (§6.7) is stored as a marker, not expanded
+  into 2^k worlds. The LP uses 0 for a long position and 1 for a short one,
+  which is exact at the optimum.
+- **Void worlds** are added when any member's rules mention cancellation or
+  postponement. Members whose rules say 50-50 pay 0.5; every other member is
+  FREE. A component whose members don't all state the 50-50 rule therefore
+  loses guarantees on contracts with unstated cancellation rules. This is
+  intended.
+- **5-leg cap.** Before the MILP, a restricted LP on the five heaviest LP legs.
+  Any positive result there is a valid capped arbitrage.
+- **One portfolio per window** in flight, so depth isn't taken twice during the
+  hold.
+- **Evenly short fills** (every leg filled to the same fraction) are retried
+  once and counted as partial, not broken.
+- **Polymarket outcomes.** Totals markets have `["Over","Under"]` outcomes, and
+  token 0 is Over. Markets with team-name outcomes are excluded from L2 in v1.
+
+**Latency** (`cmb-bench`, release, uniform-random quotes, in the dev
+container):
+- LP-only p99: 71 µs (L1 group of 12), 121 µs (L2 match of 24 markets), 74 µs
+  (L3 chain of 8).
+- With the 5-leg cap, L2 p50 is 152 µs but p99 is 5.2 ms. About 1% of
+  random-quote cases still fall back to the MILP, which is bounded by
+  `CMB_MILP_MS`. Re-measure on recorded books in M3: real books are mostly
+  coherent, so the MILP path should be rarer.
+
+**Pending inputs:**
+- The paper's numeric examples (§14 golden fixtures). arxiv.org was not
+  reachable from the build environment, so the golden tests use hand-computed
+  cases with the same relation shapes. Add the paper's quotes once available.
+- `sportsMarketType` names other than those in §2 (first-half, BTTS, corners)
+  are guesses. Unknown types are excluded. Confirm them in M1.
+
+**Next:** M1 fetchers and the M3 feeds and recorder, which make `cmb_replay`
+run on real recordings. Then M5-live order code against Kalshi demo.
