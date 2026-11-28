@@ -14,10 +14,10 @@ PAGE = r"""<!doctype html>
 <title>SX Bet · Polymarket maker hedge</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;display=swap">
 <style>
-:root { color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959;
+:root { color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959; --pos:#1a7f4b; --neg:#c62828;
   background:var(--bg); color:var(--text); font:13px/1.55 "DM Sans",system-ui,sans-serif; }
 @media (prefers-color-scheme:dark) {
-  :root { --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; }
+  :root { --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; --pos:#4cc38a; --neg:#ff6b6b; }
 }
 ::selection { background:var(--text); color:var(--bg); }
 * { box-sizing:border-box; }
@@ -44,7 +44,8 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
 .tip { position:absolute; pointer-events:none; background:var(--surface); padding:6px 10px; border-radius:8px;
   font-size:12px; display:none; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .tip b { font-weight:600; }
-.err { margin-top:5px; font-size:12px; }
+.err { margin-top:5px; font-size:12px; color:var(--neg); }
+.pos,.good { color:var(--pos); } .neg,.bad { color:var(--neg); }
 @media (max-width:760px) {
   table,tbody { display:block; }
   thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
@@ -100,8 +101,21 @@ const VNAME = { sx: "SX Bet", pm: "Polymarket", matchbook: "Matchbook", smarkets
 
 function pairs(id, items) {
   const dl = $(id);
-  dl.replaceChildren(...items.map(([k, v]) => { const d = el("div"); d.append(el("dt", k), el("dd", v)); return d; }));
+  dl.replaceChildren(...items.map(([k, v, cls]) => { const d = el("div"); d.append(el("dt", k), el("dd", v, cls || "")); return d; }));
 }
+
+// Gains green, losses red (as on the Deriv and combo pages): a td or dd whose text is a
+// signed, non-zero number gets pos or neg, unless it already carries a good/bad state.
+const SIGNED = /^\$?([+\-\u2212])\$?(\d[\d,]*(?:\.\d+)?)/;
+function tone() {
+  document.querySelectorAll("td, dd").forEach((e) => {
+    if (e.classList.contains("good") || e.classList.contains("bad")) return;
+    e.classList.remove("pos", "neg");
+    const m = SIGNED.exec(e.textContent.trim());
+    if (m && parseFloat(m[2].replace(/,/g, "")) !== 0) e.classList.add(m[1] === "+" ? "pos" : "neg");
+  });
+}
+const ok = (b) => b ? "good" : "bad";
 
 function table(cols, rows, empty) {
   if (!rows.length) return el("p", empty || "Nothing yet.", "muted");
@@ -111,7 +125,10 @@ function table(cols, rows, empty) {
   const tb = el("tbody");
   rows.forEach((r) => {
     const tr = el("tr");
-    cols.forEach((c, i) => { const td = el("td", c.v(r), i === 0 ? "lead" : ""); td.dataset.label = c.h; tr.appendChild(td); });
+    cols.forEach((c, i) => {
+      const td = el("td", c.v(r), [i === 0 ? "lead" : "", c.cls ? c.cls(r) || "" : ""].join(" ").trim());
+      td.dataset.label = c.h; tr.appendChild(td);
+    });
     tb.appendChild(tr);
   });
   t.appendChild(tb);
@@ -152,7 +169,7 @@ function chart(series) {
   }
   let d = "";
   series.forEach((q, k) => { d += (k ? "L" : "M") + X(q[0]).toFixed(1) + " " + Y(q[1]).toFixed(1); });
-  svg.appendChild(mk("path", { d, fill: "none", stroke: "var(--text)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  svg.appendChild(mk("path", { d, fill: "none", stroke: ys[ys.length - 1] >= 0 ? "var(--pos)" : "var(--neg)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
   const hair = mk("line", { y1: T, y2: H - B, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" });
   const dot = mk("circle", { r: 4, fill: "var(--text)", stroke: "var(--bg)", "stroke-width": 2, visibility: "hidden" });
   const hit = mk("rect", { x: L, y: 0, width: W - L - R, height: H - B, fill: "transparent" });
@@ -168,7 +185,7 @@ function chart(series) {
     const px = X(xs[k]), py = Y(ys[k]);
     hair.setAttribute("x1", px); hair.setAttribute("x2", px); hair.setAttribute("visibility", "visible");
     dot.setAttribute("cx", px); dot.setAttribute("cy", py); dot.setAttribute("visibility", "visible");
-    tip.replaceChildren(el("b", usd(ys[k])), el("span", ` · fill ${k + 1} · ${utc(xs[k])} UTC`));
+    tip.replaceChildren(el("b", usd(ys[k]), ys[k] > 0 ? "pos" : ys[k] < 0 ? "neg" : ""), el("span", ` · fill ${k + 1} · ${utc(xs[k])} UTC`));
     tip.style.display = "block";
     tip.style.left = Math.min(r.width - tip.offsetWidth, Math.max(0, px * r.width / W + 12)) + "px";
     tip.style.top = Math.max(0, py * r.height / H - 40) + "px";
@@ -186,8 +203,10 @@ function render(s) {
   $("title").textContent = "SX Bet · Polymarket maker hedge · Paper · M0";
   document.title = $("title").textContent;
   const feedsOk = num(h.sx_poll_age_s) && h.sx_poll_age_s < 15 && num(h.pm_msg_age_s) && h.pm_msg_age_s < 15 && h.shards_up === h.shards;
-  $("sub").textContent = [feedsOk ? "Feeds connected" : "Feeds degraded", s.host, "up " + dur(s.now - s.started),
-    "build " + s.build, "Updated " + utc(s.now_ms) + " UTC"].filter(Boolean).join(" · ");
+  $("sub").className = "muted";
+  $("sub").replaceChildren(el("span", feedsOk ? "Feeds connected" : "Feeds degraded", ok(feedsOk)));
+  $("sub").append(" · " + [ s.host, "up " + dur(s.now - s.started),
+    "build " + s.build, "Updated " + utc(s.now_ms) + " UTC"].filter(Boolean).join(" · "));
 
   const all = (s.groups || []).find((r) => r.phase === "both" && r.class === "all") || {};
   const t = s.totals || {};
@@ -209,22 +228,23 @@ function render(s) {
   const met = conds.filter(Boolean).length;
   $("gate-note").textContent = `${met} of 4 conditions met · pre-registered, 7-day run from ${utcShort(s.started * 1000)} UTC` + (g.pass ? " · ready for review" : "");
   pairs("gate", [
-    ["Quote-up fills", `${g.quote_up ?? 0} / ${g.need_fills}`],
-    ["Events", `${g.events ?? 0} / ${g.need_events}`],
-    ["Mean realized", `${cents(g.mean_c)} / ${cents(g.need_mean_c)}`],
-    ["t", `${fx(g.t, 2)} / ${fx(g.need_t, 1)}`],
+    ["Quote-up fills", `${g.quote_up ?? 0} / ${g.need_fills}`, conds[0] ? "good" : ""],
+    ["Events", `${g.events ?? 0} / ${g.need_events}`, conds[1] ? "good" : ""],
+    ["Mean realized", `${cents(g.mean_c)} / ${cents(g.need_mean_c)}`, num(g.mean_c) ? ok(conds[2]) : ""],
+    ["t", `${fx(g.t, 2)} / ${fx(g.need_t, 1)}`, num(g.t) ? ok(conds[3]) : ""],
     ["Days", `${fx((s.now - s.started) / 86400, 1)} / 7`],
   ]);
   $("feeds-note").textContent = `SX tape polled every 1.5 s · Polymarket WebSocket ${h.shards_up}/${h.shards} shards · tape lag ${fx(h.tape_lag_pre_s, 1)} s pregame, ${fx(h.tape_lag_live_s, 1)} s in-play`;
   pairs("feeds", [
-    ["SX tape", age(h.sx_poll_age_s)],
-    ["Polymarket", age(h.pm_msg_age_s)],
+    ["SX tape", age(h.sx_poll_age_s), ok(num(h.sx_poll_age_s) && h.sx_poll_age_s < 15)],
+    ["Polymarket", age(h.pm_msg_age_s), ok(num(h.pm_msg_age_s) && h.pm_msg_age_s < 15)],
     ["Books / tokens", `${h.books ?? 0} / ${h.tokens ?? 0}`],
     ["SX markets mapped", String(h.sx_markets_mapped ?? 0)],
     ["Catalog", age(h.catalog_age_s)],
-    ["Polymarket lag", num(h.pm_lag_ms_p50) ? `${fx(h.pm_lag_ms_p50, 0)} ms · p99 ${fx(h.pm_lag_ms_p99, 0)}` : "—"],
-    ["Reconnects", String((s.stats || {}).pm_reconnects ?? 0)],
-    ["Disk free", `${fx(h.disk_free_gb, 1)} GB`],
+    ["Polymarket lag", num(h.pm_lag_ms_p50) ? `${fx(h.pm_lag_ms_p50, 0)} ms · p99 ${fx(h.pm_lag_ms_p99, 0)}` : "—",
+      num(h.pm_lag_ms_p50) ? ok(h.pm_lag_ms_p50 < 250) : ""],
+    ["Reconnects", String((s.stats || {}).pm_reconnects ?? 0), ((s.stats || {}).pm_reconnects ?? 0) > 20 ? "bad" : ""],
+    ["Disk free", `${fx(h.disk_free_gb, 1)} GB`, h.disk_free_gb < 10 ? "bad" : ""],
   ]);
 
   chart(s.series || []);
@@ -233,7 +253,7 @@ function render(s) {
     { h: "Outcome", v: (r) => r.label }, { h: "Phase", v: (r) => r.live ? "In-play" : "Pregame" },
     { h: "Stake", v: (r) => `${fx(r.stake, 0)} USD` }, { h: "SX price", v: (r) => fx(r.t, 3) },
     { h: "PM ask before", v: (r) => fx(r.ask_before, 3) }, { h: "PM ask hedge", v: (r) => fx(r.ask_hedge, 3) },
-    { h: "Quote", v: (r) => r.quote_ok ? "Up" : "Cancelled" },
+    { h: "Quote", v: (r) => r.quote_ok ? "Up" : "Cancelled", cls: (r) => r.quote_ok ? "good" : "" },
     { h: "Realized", v: (r) => cents(100 * r.edge_real) }, { h: "Markout 30 s", v: (r) => num(r.mark30) ? cents(100 * r.mark30) : "—" },
   ], s.recent || [], "No scored fills yet. A fill is scored 61 s after it happens."));
   const NAME = (r) => r.phase === "both" ? "All" : `${r.phase === "in-play" ? "In-play" : "Pregame"} · ${r.class === "all" ? "all" : r.class}`;
@@ -269,19 +289,22 @@ function render(s) {
 function renderVenues(v) {
   if (!v) {
     const port = (last && last.venues_port) || "?";
+    $("venues-note").className = "bad";
     $("venues-note").textContent = `Venues service down (sx-paper-venues on 127.0.0.1:${port}).`;
     ["venues", "coverage", "open", "wgroups", "closed", "hedge"].forEach((id) => $(id).replaceChildren());
     return;
   }
+  $("venues-note").className = "muted";
   $("venues-note").textContent = `${v.games} games in the cross-venue catalog, ${v.games_multi} on two or more venues · scan ${fx(v.scan_ms_p50, 0)} ms typical, ${fx(v.scan_ms_max, 0)} ms max · windows need G ≥ ${pct(v.params.min_g, 1)} of capital, quotes under ${v.params.fresh_s} s old, worst case includes a cancelled game · up ${dur(v.now - v.started)}`;
   const rows = Object.entries(v.venues || {}).map(([k, x]) => ({ k, ...x }));
   $("venues").replaceChildren(table([
     { h: "Venue", v: (r) => VNAME[r.k] || r.k }, { h: "Role", v: (r) => r.tradable ? "Tradable" : "Reference" },
-    { h: "State", v: (r) => r.enabled ? (num(r.last_ok_age_s) && r.last_ok_age_s < 120 ? "Live" : "Stale") : "Off" },
+    { h: "State", v: (r) => r.enabled ? (num(r.last_ok_age_s) && r.last_ok_age_s < 120 ? "Live" : "Stale") : "Off",
+      cls: (r) => r.enabled ? ok(num(r.last_ok_age_s) && r.last_ok_age_s < 120) : "" },
     { h: "Markets", v: (r) => String(r.markets) }, { h: "Fresh quotes", v: (r) => String(r.fresh_quotes) },
     { h: "Last ok", v: (r) => age(r.last_ok_age_s) },
     { h: "Requests / month", v: (r) => r.enabled ? Math.round(r.req_per_month).toLocaleString() : "—" },
-    { h: "Errors", v: (r) => r.errors ? `${r.errors} (${r.last_error})` : "0" },
+    { h: "Errors", v: (r) => r.errors ? `${r.errors} (${r.last_error})` : "0", cls: (r) => r.errors ? "bad" : "" },
     { h: "Lag", v: (r) => num(r.lag_ms_p50) ? `${fx(r.lag_ms_p50, 0)} ms · p99 ${fx(r.lag_ms_p99, 0)}` : "—" },
     { h: "Notes", v: (r) => r.note },
   ], rows, "No venues."));
@@ -292,7 +315,7 @@ function renderVenues(v) {
   const legs = (w) => w.legs.map((l) => `${VNAME[l.v] || l.v}: ${l.c}`).join(" · ");
   $("open-note").textContent = `${(v.open || []).length} open`;
   $("open").replaceChildren(table([
-    { h: "Game", v: (w) => w.game }, { h: "Legs", v: legs }, { h: "Tradable", v: (w) => w.tradable ? "Yes" : "No (reference leg)" },
+    { h: "Game", v: (w) => w.game }, { h: "Legs", v: legs }, { h: "Tradable", v: (w) => w.tradable ? "Yes" : "No (reference leg)", cls: (w) => w.tradable ? "good" : "" },
     { h: "G per share", v: (w) => cents(100 * w.g) }, { h: "Played only", v: (w) => cents(100 * w.g_play) },
     { h: "Depth", v: (w) => `${fx(w.qty, 0)} sh` }, { h: "Open for", v: (w) => age(v.now - w.opened) },
   ], v.open || [], "No window open."));
@@ -324,6 +347,7 @@ async function refresh() {
     last = await r.json();
     $("err").textContent = "";
     render(last);
+    tone();
   } catch (e) {
     $("err").textContent = "Could not refresh: " + e.message;
   }
@@ -331,6 +355,7 @@ async function refresh() {
     const r = await fetch("api/venues", { cache: "no-store" });
     renderVenues(r.ok ? await r.json() : null);
   } catch (e) { renderVenues(null); }
+  tone();
 }
 refresh();
 setInterval(refresh, 10000);
