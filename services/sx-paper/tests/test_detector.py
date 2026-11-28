@@ -134,7 +134,10 @@ def test_compressed_grid_matches_full_grid_on_random_games():
                 )
             full = Detector(sport, min_g_on_capital=-10, compress=False).scan(outs)
             fast = Detector(sport, min_g_on_capital=-10, compress=True).scan(outs)
-            key = lambda cs: sorted(
-                (tuple(sorted(o.key for o in c.legs)), round(c.g_per_share, 9)) for c in cs
-            )  # noqa: E731
+
+            def key(cs):
+                return sorted(
+                    (tuple(sorted(o.key for o in c.legs)), round(c.g_per_share, 9)) for c in cs
+                )
+
             assert key(full) == key(fast)

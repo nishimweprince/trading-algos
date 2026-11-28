@@ -20,14 +20,13 @@ import numpy as np
 
 from .guarantee import CANCELLED, REFUND, Contract, Leg, states
 
-
 COMPRESSED = {"basketball", "football"}  # big grids worth compressing per scan
 
 
 _FULL: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
 
-def compressed_states(outcomes: list["Outcome"], sport: str) -> tuple[np.ndarray, np.ndarray]:
+def compressed_states(outcomes: list[Outcome], sport: str) -> tuple[np.ndarray, np.ndarray]:
     """The full score grid reduced to one state per distinct payoff signature.
 
     Every contract here pays according to margin vs its spread lines (and 0 for winner and
