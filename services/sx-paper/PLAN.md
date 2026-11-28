@@ -84,10 +84,12 @@ value before M5).
 - A run that changes parameters after seeing the data is void and must restart the clock.
 - **Window log.** The first window ran 2026-11-28 21:43Z on the pre-restyle build. It was
   restarted (owner's decision, 2026-11-29) to ship the restyled page in one redeploy. The
-  current window started **2026-11-28 22:41:04Z** (build `b4ba9339`, restarted once at
-  22:41 for the venues port); the probe code is frozen until **2026-12-05 22:41Z**. Scoring
-  parameters and the gate are unchanged. With sx-paper-venues on the same core, the probe's
-  Polymarket frame lag stayed at p50 44 ms / p99 409 ms (baseline 43 / 493 ms).
+  second window ran from 2026-11-28 22:41:04Z (build `b4ba9339`). It was restarted again at
+  the owner's request to ship the green/red page tones. The current window started
+  **2026-11-28 23:18:46Z** (build `e8f6fec9`); the probe code is frozen until
+  **2026-12-05 23:18Z**. Scoring parameters and the gate are unchanged throughout. With
+  sx-paper-venues on the same core, the probe's Polymarket frame lag stayed at p50 44 ms /
+  p99 409 ms (baseline 43 / 493 ms).
 
 Known biases of the probe, to report alongside the result:
 - **Capture.** We assume our quote would have received 25% of each fill at the tape
