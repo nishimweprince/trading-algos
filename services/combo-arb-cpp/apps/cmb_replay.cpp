@@ -1,5 +1,5 @@
-// cmb_replay: a recording through the detector (and, from M5, the paper
-// executor), journal out. Deterministic: the same input gives a byte-identical
+// cmb_replay: a recording through the detector and the paper executor
+// (instant, delayed, delayed-50), journal out. Deterministic: the same input gives a byte-identical
 // journal.
 //
 //   cmb_replay --in rec.jsonl --journal out.jsonl [--env cmb.env]
@@ -9,7 +9,9 @@
 #include <string>
 
 #include "cmb/common/config.hpp"
+#include "cmb/exec/paper_replay.hpp"
 #include "cmb/io/replay.hpp"
+#include <stdexcept>
 
 int main(int argc, char** argv) {
   std::string in_path, journal_path, env_path;
@@ -39,17 +41,16 @@ int main(int argc, char** argv) {
     std::cerr << "cannot read " << in_path << '\n';
     return 2;
   }
-  cmb::io::Replay replay(cmb::io::detector_config(cfg), &journal);
-  if (!replay.run(in, error)) {
-    std::cerr << error << '\n';
-    return 1;
+  try {
+    cmb::exec::PaperReplay replay(cfg, &journal);
+    if (!replay.run(in, error)) {
+      std::cerr << error << '\n';
+      return 1;
+    }
+    std::cout << replay.summary_json() << '\n';
+  } catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 2;
   }
-  const auto& st = replay.detector().stats();
-  const auto& lat = replay.latency();
-  std::printf("{\"blocks\":%zu,\"evaluations\":%llu,\"cache_hits\":%llu,\"windows\":%llu,\"acts\":%llu,"
-              "\"eval_us_p50\":%.1f,\"eval_us_p99\":%.1f,\"eval_us_max\":%.1f}\n",
-              replay.detector().blocks().size(), static_cast<unsigned long long>(st.evaluations),
-              static_cast<unsigned long long>(st.cache_hits), static_cast<unsigned long long>(st.windows),
-              static_cast<unsigned long long>(st.acts), lat.percentile_us(0.5), lat.percentile_us(0.99), lat.max_us());
   return 0;
 }

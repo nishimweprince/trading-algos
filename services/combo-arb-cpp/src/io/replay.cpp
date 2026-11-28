@@ -120,6 +120,7 @@ bool Replay::step(const std::string& line, std::string& error) {
   if (!parse_replay_event(root, ev, error)) return false;
   // A new exchange timestamp: evaluate what the previous batch changed.
   if (pending_ && ev.exch != batch_exch_) evaluate();
+  advance_to(ev.t);
   now_ = std::max(now_, ev.t);
   if (ev.type == "book" || ev.type == "level" || ev.type == "best") {
     apply_book(ev);
@@ -140,6 +141,7 @@ bool Replay::step(const std::string& line, std::string& error) {
 
 void Replay::finish() {
   if (pending_) evaluate();
+  advance_to(now_ + 3600 * kNsPerSec);  // orders still in flight match on the last book
   for (const auto& e : detector_.sweep(now_ + detector_.config().max_book_age_ns + 1)) on_event(e);
   if (journal_) journal_->flush(true);
 }
@@ -179,27 +181,31 @@ void Replay::apply_book(const ReplayEvent& ev) {
   auto& book = detector_.book(ev.id);
   const auto* c = detector_.contract(ev.id);
   const std::string token = c ? detect::ledger_token(*c) : ev.id.str();
-  auto& ledger = detector_.ledger();
+  std::vector<model::Ledger*> ledgers{&detector_.ledger()};
+  ledgers.insert(ledgers.end(), extra_ledgers_.begin(), extra_ledgers_.end());
+  auto display = [&](Side s, int key, double size) {
+    for (auto* l : ledgers) l->on_display(token, s, key, size);
+  };
   bool best_changed = true;
   if (ev.type == "book") {
     // Levels that vanish count as displayed 0 for the ledger.
     for (const Side s : {Side::bid, Side::ask})
-      for (const auto& l : book.levels(s)) ledger.on_display(token, s, l.key, 0);
+      for (const auto& l : book.levels(s)) display(s, l.key, 0);
     book.begin_snapshot(ev.exch, ev.t);
     for (const auto& l : ev.bids) {
       book.set(Side::bid, l.key, l.size, ev.exch, ev.t);
-      ledger.on_display(token, Side::bid, l.key, l.size);
+      display(Side::bid, l.key, l.size);
     }
     for (const auto& l : ev.asks) {
       book.set(Side::ask, l.key, l.size, ev.exch, ev.t);
-      ledger.on_display(token, Side::ask, l.key, l.size);
+      display(Side::ask, l.key, l.size);
     }
   } else if (ev.type == "level") {
     const Side s = ev.side == "bid" ? Side::bid : Side::ask;
     const auto& lv = book.levels(s);
     const int best_before = lv.empty() ? -1 : lv.front().key;
     book.set(s, model::px_key(ev.px), ev.size, ev.exch, ev.t);
-    ledger.on_display(token, s, model::px_key(ev.px), ev.size);
+    display(s, model::px_key(ev.px), ev.size);
     const int best_after = lv.empty() ? -1 : lv.front().key;
     best_changed = best_before != best_after || model::px_key(ev.px) == best_after;
   } else {  // best: venue-reported best quotes

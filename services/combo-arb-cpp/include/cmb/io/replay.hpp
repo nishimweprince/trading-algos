@@ -70,6 +70,11 @@ class Replay {
   virtual void on_trade(const ReplayEvent&) {}
   virtual void on_resolve(const ReplayEvent&) {}
   virtual void on_book(const ReplayEvent&) {}
+  // Called with each non-catalog event's time before it is applied: the paper
+  // sim matches orders due before it against the book as it stands.
+  virtual void advance_to(std::int64_t) {}
+  // Further ledgers (the instant and delayed-50 sims) that see display changes.
+  std::vector<model::Ledger*> extra_ledgers_;
   void journal_event(const detect::Event& ev, std::string_view mode, std::string_view fill_model,
                      std::string_view portfolio_id);
   detect::Detector detector_;
