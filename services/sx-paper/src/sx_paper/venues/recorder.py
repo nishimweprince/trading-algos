@@ -491,7 +491,7 @@ def main() -> None:
         "--same-venue", action="store_true", help="also scan games quoted on one venue only"
     )
     ap.add_argument("--ui-host", default="127.0.0.1")
-    ap.add_argument("--ui-port", type=int, default=8097)
+    ap.add_argument("--ui-port", type=int, default=8099)
     asyncio.run(Recorder(ap.parse_args()).run())
 
 

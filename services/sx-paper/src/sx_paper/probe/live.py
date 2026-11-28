@@ -425,6 +425,7 @@ class Recorder:
             "build": os.environ.get("SXP_BUILD", "dev"),
             "run_dir": str(self.root),
             "params": self.params.__dict__,
+            "venues_port": self.a.venues_port,
             "health": {
                 "sx_poll_age_s": now - self.last["sx_ok"] if self.last["sx_ok"] else None,
                 "pm_msg_age_s": now - self.last["pm_msg"] if self.last["pm_msg"] else None,
@@ -547,7 +548,7 @@ def main() -> None:
     ap.add_argument("--refresh-min", type=float, default=15.0, help="catalog refresh interval")
     ap.add_argument("--ui-host", default="127.0.0.1", help="status page bind address")
     ap.add_argument("--ui-port", type=int, default=0, help="status page port (0 = off)")
-    ap.add_argument("--venues-port", type=int, default=8097, help="sx-paper-venues API (proxied)")
+    ap.add_argument("--venues-port", type=int, default=8099, help="sx-paper-venues API (proxied)")
     # Live scoring uses the PRE-REGISTERED parameters (PLAN.md §2.3) unless overridden.
     ap.add_argument("--react-ms", type=float, default=250.0)
     ap.add_argument("--theta", type=float, default=0.005)

@@ -268,7 +268,8 @@ function render(s) {
 
 function renderVenues(v) {
   if (!v) {
-    $("venues-note").textContent = "Venues service down (sx-paper-venues on 127.0.0.1:8097).";
+    const port = (last && last.venues_port) || "?";
+    $("venues-note").textContent = `Venues service down (sx-paper-venues on 127.0.0.1:${port}).`;
     ["venues", "coverage", "open", "wgroups", "closed", "hedge"].forEach((id) => $(id).replaceChildren());
     return;
   }
