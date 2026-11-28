@@ -1,0 +1,54 @@
+{
+ "events": [
+  {
+   "slug": "epl-eve-liv-2026-11-29",
+   "title": "Everton FC vs. Liverpool FC",
+   "startTime": "2026-11-29T12:00:00Z",
+   "live": null,
+   "ended": null,
+   "period": "NS",
+   "closed": false,
+   "teams": [
+    {
+     "name": "Everton FC",
+     "abbreviation": "eve",
+     "alias": "The Toffees"
+    },
+    {
+     "name": "Liverpool FC",
+     "abbreviation": "liv",
+     "alias": "The Reds"
+    }
+   ],
+   "markets": [
+    {
+     "slug": "atc-epl-eve-liv-2026-11-29-eve",
+     "sportsMarketType": "soccer_team_full_time_winner",
+     "question": "Will Everton FC win against Liverpool FC in the Premier League match scheduled for Nov 29, 2026?",
+     "outcomes": "[\"Yes\",\"No\"]",
+     "feeCoefficient": 0.11,
+     "closed": false,
+     "active": true
+    },
+    {
+     "slug": "atc-epl-eve-liv-2026-11-29-draw",
+     "sportsMarketType": "soccer_team_full_time_winner",
+     "question": "Will the Premier League match Everton FC vs Liverpool FC scheduled for Nov 29, 2026 end in a draw?",
+     "outcomes": "[\"Yes\",\"No\"]",
+     "feeCoefficient": 0.11,
+     "closed": false,
+     "active": true
+    },
+    {
+     "slug": "atc-epl-eve-liv-2026-11-29-liv",
+     "sportsMarketType": "soccer_team_full_time_winner",
+     "question": "Will Liverpool FC win against Everton FC in the Premier League match scheduled for Nov 29, 2026?",
+     "outcomes": "[\"Yes\",\"No\"]",
+     "feeCoefficient": 0.11,
+     "closed": false,
+     "active": true
+    }
+   ]
+  }
+ ]
+}

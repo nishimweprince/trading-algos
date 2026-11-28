@@ -82,6 +82,10 @@ value before M5).
 - **On PASS:** build M5 (maker paper on the real SX book) before A's executor.
 - **On FAIL:** drop B, record the verdict, and continue A alone.
 - A run that changes parameters after seeing the data is void and must restart the clock.
+- **Window log.** The first window ran 2026-11-28 21:43Z on the pre-restyle build. It was
+  restarted (owner's decision, 2026-11-29) to ship the restyled page in one redeploy. The
+  current window starts at the redeploy time shown on the status page ("Days n / 7"); the
+  code is frozen from then for 7 days. Scoring parameters and the gate are unchanged.
 
 Known biases of the probe, to report alongside the result:
 - **Capture.** We assume our quote would have received 25% of each fill at the tape
@@ -105,7 +109,9 @@ src/sx_paper/
   executor.py    SimExecutor (arrival-time book walk, alpha haircut, FAK, retry, unwind)
   maker.py       quote floor, ladder rounding, SX maker frame, cancel rule (strategy B)
   sx_book.py     SX orderbook_v3 state (dedupe, versions, maker->taker frame)  [needs key]
-  probe/         history screen, live recorder, report (M0)
+  probe/         history screen, live recorder + status page (pk-pmus design), report (M0)
+  venues/        sx-paper-venues: Kalshi, Polymarket US, Polymarket, Matchbook, Smarkets,
+                 SX tape adapters; cross-venue catalog; window and hedge scoring (VENUES.md)
 tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ reject, leg break)
 ```
 
@@ -114,6 +120,7 @@ tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ rej
 | M | What | Needs | Exit |
 |---|---|---|---|
 | M0 | Probe: 7-day VM recording + report against §2.3 | VM | Gate verdict written here |
+| M0v | Cross-venue monitor (sx-paper-venues): coverage, windows, hedge quality per venue | Running beside M0 | Window and hedge stats per venue pair after 7 days; decides which venue joins A's executor |
 | M1 | SX account + API key: `fees-v3`, `orderbook_v3` WebSocket, verify `sx_book` field names, record SX books beside the tape | Key (no funds) | 24 h of SX books on tape |
 | M2 | Mapper rule checks: void rules per league, soccer 90-minute text, overtime, and SX quarter and whole lines (split or push) | M1 | Every admitted pair has a rules hash on both legs |
 | M3 | Strategy A offline: detector over the recorded books; windows per game, duration, G at depth, G after the SX delay | M1–M2 | Window stats by relation |

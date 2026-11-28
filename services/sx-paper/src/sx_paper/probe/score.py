@@ -111,14 +111,91 @@ def score_bet(
 class Tally:
     """Running aggregates by (phase, class) plus the pre-registered gate."""
 
+    MAX_SERIES = 5000
+
     def __init__(self, p: Params) -> None:
         self.p = p
         self.rows: dict[tuple, list[dict]] = defaultdict(list)
+        self.by_league: dict[str, list[dict]] = defaultdict(list)
+        self.series: list[tuple[float, float]] = []  # (T ms, cumulative profit at capture)
+        self.cum = 0.0
+
+    def profit(self, r: dict) -> float:
+        return r["edge_real"] * r["shares"] * self.p.capture if r["quote_ok"] else 0.0
 
     def add(self, rec: dict) -> None:
         ph = "in-play" if rec["live"] else "pregame"
         for k in ((ph, rec["class"]), (ph, "all"), ("both", "all")):
             self.rows[k].append(rec)
+        self.by_league[rec["league"]].append(rec)
+        if rec["quote_ok"]:
+            self.cum += self.profit(rec)
+            self.series.append((rec["T"] * 1000, self.cum))
+            if len(self.series) > self.MAX_SERIES:  # downsample, keep the last point exact
+                self.series = self.series[::2] + (
+                    [self.series[-1]] if len(self.series) % 2 == 0 else []
+                )
+
+    def leagues(self) -> list[dict]:
+        out = []
+        for lg, rs in self.by_league.items():
+            ok = [r for r in rs if r["quote_ok"]]
+            e = [100 * r["edge_real"] for r in ok]
+            out.append(
+                {
+                    "label": lg,
+                    "fills": len(rs),
+                    "quote_up": len(ok),
+                    "mean_c": st.mean(e) if e else None,
+                    "t": tstat(e) if len(e) >= 3 else None,
+                    "profit": sum(self.profit(r) for r in ok),
+                }
+            )
+        return sorted(out, key=lambda r: -r["fills"])
+
+    def markouts(self) -> list[dict]:
+        out = []
+        for ph in ("pregame", "in-play", "both"):
+            rs = self.rows.get((ph, "all"), [])
+            row = {"label": ph, "fills": len(rs)}
+            for h in (5, 30, 60):
+                xs = [100 * r[f"mark{h}"] for r in rs if r.get(f"mark{h}") is not None]
+                row[f"m{h}"] = st.mean(xs) if xs else None
+                ys = [
+                    100 * r[f"mark{h}"]
+                    for r in rs
+                    if r["quote_ok"] and r.get(f"mark{h}") is not None
+                ]
+                row[f"m{h}_up"] = st.mean(ys) if ys else None
+            out.append(row)
+        return out
+
+    def taker(self) -> list[dict]:
+        out = []
+        for ph in ("pregame", "in-play"):
+            rs = [r for r in self.rows.get((ph, "all"), []) if r["taker_edge"] is not None]
+            pos = [100 * r["taker_edge"] for r in rs if r["taker_edge"] >= self.p.theta]
+            out.append(
+                {
+                    "label": ph,
+                    "n": len(rs),
+                    "hits": len(pos),
+                    "mean_hit_c": st.mean(pos) if pos else None,
+                }
+            )
+        return out
+
+    def today(self, now: float) -> dict:
+        day0 = now - (now % 86400)
+        rs = [r for r in self.rows.get(("both", "all"), []) if r["T"] >= day0]
+        ok = [r for r in rs if r["quote_ok"]]
+        return {"fills": len(rs), "quote_up": len(ok), "profit": sum(self.profit(r) for r in ok)}
+
+    def totals(self) -> dict:
+        ok = [r for r in self.rows.get(("both", "all"), []) if r["quote_ok"]]
+        cost = sum((1 - r["t"]) * r["shares"] * self.p.capture for r in ok)  # our SX leg's stake
+        prof = sum(self.profit(r) for r in ok)
+        return {"profit": prof, "per_usd": prof / cost if cost else None}
 
     def group(self, key: tuple) -> dict:
         rs = self.rows.get(key, [])

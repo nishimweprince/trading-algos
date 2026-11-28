@@ -55,21 +55,39 @@ class Contract:
         return win, void
 
 
+FEE_PM = "pm"  # taker fee r * p * (1 - p) per share (Polymarket, Polymarket US, Kalshi)
+FEE_PROFIT = "profit"  # rate on the profit of a winning leg (SX, Matchbook, Smarkets)
+REFUND = "refund"  # cancelled game: the stake comes back
+
+
 @dataclass(frozen=True)
 class Leg:
-    venue: str  # "sx" | "pm"
+    venue: str  # "sx" | "pm" | "kalshi" | "pmus" | "matchbook" | "smarkets"
     contract: Contract
     price: float
     qty: float = 1.0
-    fee_rate: float = 0.0  # SX payout fee, or PM taker rate (None -> sports default)
+    fee_rate: float = 0.0  # profit-fee rate, or PM-style taker rate (0 on "pm" -> sports default)
+    fee_kind: str | None = None  # FEE_PM | FEE_PROFIT; None -> "pm" for venue "pm", else profit
+    # Payout per share if the game is cancelled: REFUND (price back), a number (e.g. 0.5 for
+    # a 50-50 resolution), or None when the venue rule is unknown (counted as 0: conservative).
+    cancel_pay: float | str | None = REFUND
+
+    @property
+    def kind(self) -> str:
+        return self.fee_kind or (FEE_PM if self.venue == "pm" else FEE_PROFIT)
 
     def cost(self) -> float:
-        if self.venue == "pm":
+        if self.kind == FEE_PM:
             return self.price + pm_taker_fee(self.price, self.fee_rate or PM_SPORTS_TAKER_RATE)
         return self.price
 
     def win_pay(self) -> float:
-        return 1.0 - self.fee_rate * (1.0 - self.price) if self.venue == "sx" else 1.0
+        return 1.0 - self.fee_rate * (1.0 - self.price) if self.kind == FEE_PROFIT else 1.0
+
+    def cancel_value(self) -> float:
+        if self.cancel_pay == REFUND:
+            return self.price
+        return float(self.cancel_pay) if self.cancel_pay is not None else 0.0
 
 
 def states(sport: str) -> tuple[np.ndarray, np.ndarray]:
@@ -96,12 +114,26 @@ def states(sport: str) -> tuple[np.ndarray, np.ndarray]:
     return h, a
 
 
-def guaranteed_profit(legs: list[Leg], sport: str) -> tuple[float, tuple[int, int]]:
-    """(G in $, worst final score) for the legs as sized."""
+CANCELLED = (-1, -1)  # the worst "score" when the cancelled-game state is the minimum
+
+
+def guaranteed_profit(
+    legs: list[Leg], sport: str, include_cancel: bool = False
+) -> tuple[float, tuple[int, int]]:
+    """(G in $, worst final score) for the legs as sized.
+
+    include_cancel adds the cancelled-game state, where each leg pays its venue's rule.
+    """
     h, a = states(sport)
-    pnl = np.full(h.shape, -sum(leg.qty * leg.cost() for leg in legs), float)
+    cost = sum(leg.qty * leg.cost() for leg in legs)
+    pnl = np.full(h.shape, -cost, float)
     for leg in legs:
         win, void = leg.contract.payoff(h, a)
         pnl += leg.qty * (win * leg.win_pay() + void * leg.price)
     i = int(np.argmin(pnl))
-    return float(pnl[i]), (int(h[i]), int(a[i]))
+    g, worst = float(pnl[i]), (int(h[i]), int(a[i]))
+    if include_cancel:
+        gc = sum(leg.qty * leg.cancel_value() for leg in legs) - cost
+        if gc < g:
+            return gc, CANCELLED
+    return g, worst

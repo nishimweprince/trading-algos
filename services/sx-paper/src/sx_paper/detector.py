@@ -1,11 +1,14 @@
-"""Guaranteed-at-entry detector over one game's tradable outcomes.
+"""Guaranteed-at-entry detector over one game's outcomes, on one venue or several.
 
 Every relation in the spec's library is a set of bought outcomes whose payoffs
 cover every final score: complement (X vs not-X, same or cross venue), ladders
 (Over L1 + Under L2), spread-implies-win, middles under $1, and partitions. So
 the detector does not special-case relations: it scores every pair (and soccer
-1X2 triples) with the worst-case G over final scores, using cached payoff
-vectors, and keeps those above the threshold.
+1X2 triples) with the worst-case G over final scores plus a cancelled-game
+state, and keeps those above the threshold.
+
+Pairs are scored as one matrix operation per outcome (row i + rows i+1..n), so a
+basketball game with ~60 outcomes costs ~1.8k vector adds over ~25k states.
 """
 
 from __future__ import annotations
@@ -15,74 +18,140 @@ from itertools import combinations
 
 import numpy as np
 
-from .guarantee import Contract, Leg, states
+from .guarantee import CANCELLED, REFUND, Contract, Leg, states
 
 
 @dataclass(frozen=True)
 class Outcome:
-    key: str  # venue-scoped id: "sx:<marketHash>:<1|2>" or "pm:<token>"
-    venue: str  # "sx" | "pm"
+    key: str  # venue-scoped id, e.g. "pm:<token>", "kalshi:<ticker>:yes", "matchbook:<runner>"
+    venue: str
     contract: Contract
     ask: float
     ask_size: float  # shares at the ask
     fee_rate: float = 0.0
     taker_delay_s: float = 0.0
+    fee_kind: str | None = None
+    cancel_pay: float | str | None = REFUND
+    tradable: bool = True  # False for reference venues we cannot trade (Kalshi, Polymarket US)
+
+    def leg(self, qty: float = 1.0) -> Leg:
+        return Leg(
+            self.venue, self.contract, self.ask, qty, self.fee_rate, self.fee_kind, self.cancel_pay
+        )
 
 
 @dataclass(frozen=True)
 class Candidate:
     legs: tuple[Outcome, ...]
-    g_per_share: float
+    g_per_share: float  # worst case including the cancelled-game state
     qty: float  # shares per leg at top-of-book depth
-    worst: tuple[int, int]
+    worst: tuple[int, int]  # (-1, -1) when the cancelled game is the worst state
+    g_play: float = 0.0  # worst case over played games only
+
+    @property
+    def cost(self) -> float:
+        return sum(o.leg().cost() for o in self.legs)
 
     @property
     def capital(self) -> float:
-        return self.qty * sum(
-            Leg(o.venue, o.contract, o.ask, 1, o.fee_rate).cost() for o in self.legs
-        )
+        return self.qty * self.cost
+
+    @property
+    def tradable(self) -> bool:
+        return all(o.tradable for o in self.legs)
+
+    @property
+    def venues(self) -> tuple[str, ...]:
+        return tuple(sorted({o.venue for o in self.legs}))
 
 
 class Detector:
-    def __init__(self, sport: str, min_g_on_capital: float = 0.005, max_legs: int = 3) -> None:
+    def __init__(
+        self,
+        sport: str,
+        min_g_on_capital: float = 0.005,
+        max_legs: int = 3,
+        include_cancel: bool = True,
+        cross_only: bool = False,
+    ) -> None:
         self.sport = sport
         self.h, self.a = states(sport)
         self.min_g = min_g_on_capital
         self.max_legs = max_legs
+        self.include_cancel = include_cancel
+        self.cross_only = cross_only  # only sets spanning two or more venues
         self._vec: dict[tuple, np.ndarray] = {}
 
     def _net(self, o: Outcome) -> np.ndarray:
-        """Per-share P&L vector of one bought outcome over all final states."""
-        k = (o.contract, o.venue, o.ask, o.fee_rate)
+        """Per-share P&L over all final states, plus the cancelled state as the last element."""
+        k = (o.contract, o.venue, o.ask, o.fee_rate, o.fee_kind, o.cancel_pay)
         v = self._vec.get(k)
         if v is None:
-            leg = Leg(o.venue, o.contract, o.ask, 1.0, o.fee_rate)
+            leg = o.leg()
             win, void = o.contract.payoff(self.h, self.a)
-            v = win * leg.win_pay() + void * leg.price - leg.cost()
+            played = win * leg.win_pay() + void * leg.price - leg.cost()
+            v = np.append(played, leg.cancel_value() - leg.cost())
             if len(self._vec) > 50_000:
                 self._vec.clear()
             self._vec[k] = v
         return v
 
+    def _worst(self, i: int) -> tuple[int, int]:
+        return CANCELLED if i >= len(self.h) else (int(self.h[i]), int(self.a[i]))
+
     def scan(self, outcomes: list[Outcome]) -> list[Candidate]:
         outs = [o for o in outcomes if 0.0 < o.ask < 1.0 and o.ask_size > 0]
+        if len(outs) < 2:
+            return []
+        M = np.vstack([self._net(o) for o in outs])
+        costs = np.array([o.leg().cost() for o in outs])
+        venue = np.array([o.venue for o in outs])
+        cut = None if self.include_cancel else -1
         found = []
-        sizes = [2] + ([3] if self.max_legs >= 3 and self.sport == "soccer" else [])
-        for n in sizes:
-            for combo in combinations(outs, n):
-                if n == 3 and not all(o.contract.kind in ("win", "draw") for o in combo):
+        for i in range(len(outs) - 1):
+            # Some state pays at most $1 unless both legs always pay, so G > 0 needs cost < $1:
+            # this drops most pairs before the state-grid check.
+            keep = costs[i] + costs[i + 1 :] < 1.0
+            if self.cross_only:
+                keep &= venue[i + 1 :] != venue[i]
+            js = np.nonzero(keep)[0]
+            if not len(js):
+                continue
+            S = M[i] + M[i + 1 + js]
+            g = S[:, :cut].min(axis=1)
+            for jj in np.nonzero((g > 0) & (g / (costs[i] + costs[i + 1 + js]) >= self.min_g))[0]:
+                j = int(js[jj])
+                row = S[jj]
+                w = int(np.argmin(row[:cut]))
+                pair = (outs[i], outs[i + 1 + j])
+                found.append(
+                    Candidate(
+                        pair,
+                        float(g[jj]),
+                        min(o.ask_size for o in pair),
+                        self._worst(w),
+                        float(row[:-1].min()),
+                    )
+                )
+        if self.max_legs >= 3 and self.sport == "soccer":
+            tri = [k for k, o in enumerate(outs) if o.contract.kind in ("win", "draw")]
+            for a, b, c in combinations(tri, 3):
+                if costs[a] + costs[b] + costs[c] >= 1.0:
                     continue
-                pnl = sum(self._net(o) for o in combo)
-                i = int(np.argmin(pnl))
-                g = float(pnl[i])
-                cost = sum(Leg(o.venue, o.contract, o.ask, 1, o.fee_rate).cost() for o in combo)
-                if g > 0 and g / cost >= self.min_g:
+                if self.cross_only and venue[a] == venue[b] == venue[c]:
+                    continue
+                row = M[a] + M[b] + M[c]
+                g = float(row[:cut].min())
+                if g > 0 and g / (costs[a] + costs[b] + costs[c]) >= self.min_g:
+                    legs = (outs[a], outs[b], outs[c])
+                    w = int(np.argmin(row[:cut]))
                     found.append(
                         Candidate(
-                            combo,
+                            legs,
                             g,
-                            min(o.ask_size for o in combo),
-                            (int(self.h[i]), int(self.a[i])),
+                            min(o.ask_size for o in legs),
+                            self._worst(w),
+                            float(row[:-1].min()),
                         )
                     )
         return sorted(found, key=lambda c: -c.g_per_share * c.qty)

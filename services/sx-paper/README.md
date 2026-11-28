@@ -51,14 +51,30 @@ After a restart, the recorder writes to a new `live-*` directory. Score each one
 point the report at the longest. Stop after 7 days and run the report with the
 pre-registered parameters (the defaults).
 
-## Deployed (2026-11-28 21:43Z)
+## Venues service (cross-venue monitoring)
 
-Hetzner Ashburn `root@5.161.209.186` (key `~/Documents/Markets/VPS/hetzner-ash.pem`), beside
-pk-pmus. systemd `sx-paper-probe` as user `sxp`, pinned to CPU 1, Nice 10, CPUQuota 90%,
-MemoryMax 2G. Code `/opt/sx-paper/src` (rsynced working tree), venv `/opt/sx-paper/venv`, data
-`/opt/sx-paper/data/probe/live-*`, build stamp in `/etc/sx-paper.env`.
+`sxp-venues` records Polymarket, Matchbook, Kalshi, Polymarket US, the SX tape and
+(with `SMARKETS_SESSION`) Smarkets. It scores cross-venue windows and SX hedge quality,
+and serves `GET /api/summary` on 127.0.0.1:8097. The probe page shows it in its Venues
+section (proxied as `/api/venues`). It is a separate process so enabling a venue never
+restarts the M0 recording. See [VENUES.md](VENUES.md) for the evaluation.
 
-Status UI on **127.0.0.1:8096** (not public; the host firewall is off, so keep it on loopback):
+```bash
+uv run --package sx-paper sxp-venues                     # all venues; --venues pm,kalshi to pick
+```
+
+## Deployed on Hetzner Ashburn
+
+`root@5.161.209.186` (key `~/Documents/Markets/VPS/hetzner-ash.pem`), beside pk-pmus.
+Code `/opt/sx-paper/src` (rsynced from the committed tree), venv `/opt/sx-paper/venv`,
+build stamp `SXP_BUILD` in `/etc/sx-paper.env`.
+
+| Unit | What | Limits | Data |
+|---|---|---|---|
+| `sx-paper-probe` | M0 recorder + status page **127.0.0.1:8096** | CPU 1, Nice 10, CPUQuota 90%, 2G | `/opt/sx-paper/data/probe/live-*` |
+| `sx-paper-venues` | Cross-venue feeds + API 127.0.0.1:8097 | CPU 1, Nice 15, CPUQuota 60%, 1.5G | `/opt/sx-paper/data/venues/live-*` |
+
+The pages are on loopback only (the host firewall is off):
 
 ```bash
 ssh -i ~/Documents/Markets/VPS/hetzner-ash.pem -N -L 8096:127.0.0.1:8096 root@5.161.209.186
@@ -66,9 +82,10 @@ ssh -i ~/Documents/Markets/VPS/hetzner-ash.pem -N -L 8096:127.0.0.1:8096 root@5.
 ```
 
 Redeploy: rsync `services/sx-paper/` to `/opt/sx-paper/src/`, then
-`/opt/sx-paper/venv/bin/pip install -q /opt/sx-paper/src && systemctl restart sx-paper-probe`.
-A restart starts a new `live-*` directory. Under the pre-registration, a code change during
-the 7-day window restarts the clock.
+`/opt/sx-paper/venv/bin/pip install -q /opt/sx-paper/src` and restart the unit you changed.
+**Restarting `sx-paper-probe` during the 7-day M0 window restarts the window**
+(pre-registration). `sx-paper-venues` can be restarted freely. To turn Smarkets on, add
+`SMARKETS_SESSION=...` to `/etc/sx-paper.env` and restart `sx-paper-venues` only.
 
 ## Tests
 

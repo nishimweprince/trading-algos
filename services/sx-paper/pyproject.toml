@@ -18,6 +18,7 @@ dependencies = [
 sxp-probe-history = "sx_paper.probe.history:main"
 sxp-probe-live = "sx_paper.probe.live:main"
 sxp-probe-report = "sx_paper.probe.report:main"
+sxp-venues = "sx_paper.venues.recorder:main"
 
 [dependency-groups]
 dev = [
@@ -37,3 +38,4 @@ testpaths = ["tests"]
 [tool.ruff.lint.per-file-ignores]
 # The probe builds markdown tables from long f-strings; wrapping them hurts more than it helps.
 "src/sx_paper/probe/*.py" = ["E501"]
+"src/sx_paper/venues/*.py" = ["E501"]

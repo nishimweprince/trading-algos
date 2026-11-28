@@ -87,3 +87,33 @@ def test_nfl_tie_voids_sx_12():
     ]
     g, _ = guaranteed_profit(legs, "football")
     assert g == pytest.approx(0.0)  # a tie refunds both legs: 0.97 back on 0.97, no profit
+
+
+def test_fee_kinds_kalshi_pm_style_matchbook_profit():
+    from sx_paper.guarantee import FEE_PM, FEE_PROFIT
+
+    k = Leg("kalshi", HOME_ML, 0.47, fee_rate=0.07, fee_kind=FEE_PM)
+    m = Leg("matchbook", AWAY_ML, 0.49, fee_rate=0.02, fee_kind=FEE_PROFIT)
+    g, _ = guaranteed_profit([k, m], "basketball")
+    kalshi_cost = 0.47 + 0.07 * 0.47 * 0.53
+    assert g == pytest.approx(min(1.0, 1 - 0.02 * 0.51) - kalshi_cost - 0.49)
+
+
+def test_cancel_state_refund_vs_5050():
+    # SX refunds a cancelled game; Polymarket resolves it 50-50.
+    legs = [Leg("sx", HOME_ML, 0.47), Leg("pm", AWAY_ML, 0.49, cancel_pay=0.5)]
+    g_play, _ = guaranteed_profit(legs, "basketball")
+    g, worst = guaranteed_profit(legs, "basketball", include_cancel=True)
+    cost = 0.47 + 0.49 + pm_taker_fee(0.49)
+    assert g_play == pytest.approx(1 - cost)
+    assert g == pytest.approx(min(1 - cost, 0.47 + 0.5 - cost))
+    assert worst == (-1, -1)
+
+
+def test_unknown_cancel_rule_counts_zero():
+    legs = [
+        Leg("kalshi", HOME_ML, 0.40, fee_rate=0.07, fee_kind="pm", cancel_pay=None),
+        Leg("sx", AWAY_ML, 0.50),
+    ]
+    g, worst = guaranteed_profit(legs, "basketball", include_cancel=True)
+    assert worst == (-1, -1) and g < 0

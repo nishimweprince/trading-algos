@@ -21,6 +21,7 @@ import gzip
 import json
 import os
 import shutil
+import socket
 import time
 from collections import deque
 from pathlib import Path
@@ -108,6 +109,7 @@ class Recorder:
         self.meta: dict = {}
         self.recent: deque = deque(maxlen=200)
         self.lag = {False: deque(maxlen=500), True: deque(maxlen=500)}
+        self.pm_lag_ms: deque = deque(maxlen=5000)  # local receive - Polymarket server timestamp
         self.counts = {"bets": 0, "mapped": 0, "scored": 0, "no_book": 0, "pending": 0}
         self.t_start = time.time()
         self.last = {"sx_ok": 0.0, "pm_msg": 0.0, "catalog": 0.0}
@@ -268,6 +270,11 @@ class Recorder:
             self.stats["pm_msgs"] += 1
             kind = msg.get("event_type")
             srv = msg.get("timestamp")
+            if kind == "price_change":  # snapshots carry the book's last-update time, not send time
+                try:
+                    self.pm_lag_ms.append(t_ns / 1e6 - int(srv))
+                except (TypeError, ValueError):
+                    pass
             if kind == "book":
                 tok = msg.get("asset_id")
                 b = self.books.setdefault(tok, Book())
@@ -430,13 +437,46 @@ class Recorder:
                 "disk_free_gb": du.free / 1e9,
                 "tape_lag_pre_s": med(self.lag[False]),
                 "tape_lag_live_s": med(self.lag[True]),
+                "pm_lag_ms_p50": med(self.pm_lag_ms),
+                "pm_lag_ms_p99": sorted(self.pm_lag_ms)[int(0.99 * (len(self.pm_lag_ms) - 1))]
+                if self.pm_lag_ms
+                else None,
             },
             "stats": self.stats,
             "counts": self.counts,
             "gate": self.tally.gate(),
             "groups": self.tally.groups(),
             "recent": list(self.recent)[:60],
+            "host": socket.gethostname(),
+            "now_ms": now * 1000,
+            "today": self.tally.today(now),
+            "totals": self.tally.totals(),
+            "series": self.tally.series,
+            "leagues": self.tally.leagues(),
+            "markouts": self.tally.markouts(),
+            "taker": self.tally.taker(),
+            "reasons": {
+                "unmapped": self.counts["bets"] - self.counts["mapped"],
+                "no_book": self.counts["no_book"],
+                "cancelled": self.counts["scored"] - self.tally.gate()["quote_up"],
+                "quote_up": self.tally.gate()["quote_up"],
+                "pending": self.counts["pending"],
+            },
         }
+
+    async def _venues(self) -> dict | None:
+        """The venues service's summary (127.0.0.1:VENUES_PORT), or None if it is down."""
+        try:
+            r, w = await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", self.a.venues_port), 1.0
+            )
+            w.write(b"GET /api/summary HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            await w.drain()
+            raw = await asyncio.wait_for(r.read(), 2.0)
+            w.close()
+            return json.loads(raw.split(b"\r\n\r\n", 1)[1])
+        except Exception:
+            return None
 
     async def _http(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -444,8 +484,11 @@ class Recorder:
             while (await asyncio.wait_for(reader.readline(), 5)) not in (b"\r\n", b"\n", b""):
                 pass
             path = line.split(" ")[1] if " " in line else "/"
-            if path.startswith("/api/status"):
+            if path.startswith("/api/status") or path.startswith("/api/summary"):
                 body = json.dumps(self.status(), default=str).encode()
+                ctype = "application/json"
+            elif path.startswith("/api/venues"):
+                body = json.dumps(await self._venues(), default=str).encode()
                 ctype = "application/json"
             elif path in ("/", "/index.html"):
                 body, ctype = PAGE.encode(), "text/html; charset=utf-8"
@@ -504,6 +547,7 @@ def main() -> None:
     ap.add_argument("--refresh-min", type=float, default=15.0, help="catalog refresh interval")
     ap.add_argument("--ui-host", default="127.0.0.1", help="status page bind address")
     ap.add_argument("--ui-port", type=int, default=0, help="status page port (0 = off)")
+    ap.add_argument("--venues-port", type=int, default=8097, help="sx-paper-venues API (proxied)")
     # Live scoring uses the PRE-REGISTERED parameters (PLAN.md §2.3) unless overridden.
     ap.add_argument("--react-ms", type=float, default=250.0)
     ap.add_argument("--theta", type=float, default=0.005)
