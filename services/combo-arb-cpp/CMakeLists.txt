@@ -9,6 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Threads REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED)
 
 # HiGHS (MIT) for the LP/MILP: pinned tag, static, nothing but the library.
 # A GIT fetch, not a tarball: hosts and CI reach github.com over git.
@@ -24,6 +25,8 @@ FetchContent_Declare(highs
   GIT_TAG v1.11.0
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(highs)
+# zlib (recordings, raw store) is found after HiGHS so HiGHS keeps its MPS gzip reader off.
+find_package(ZLIB REQUIRED)
 # Third-party headers: our -Werror flags must not apply to them.
 get_target_property(HIGHS_INC highs INTERFACE_INCLUDE_DIRECTORIES)
 set_target_properties(highs PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${HIGHS_INC}")
@@ -33,7 +36,7 @@ set(CMB_WARNINGS -Wall -Wextra -Wconversion -Wshadow -Werror)
 file(GLOB_RECURSE CMB_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 add_library(cmb_core ${CMB_SOURCES})
 target_include_directories(cmb_core PUBLIC include)
-target_link_libraries(cmb_core PUBLIC Threads::Threads highs::highs)
+target_link_libraries(cmb_core PUBLIC Threads::Threads OpenSSL::SSL OpenSSL::Crypto highs::highs ZLIB::ZLIB)
 target_compile_options(cmb_core PRIVATE ${CMB_WARNINGS})
 
 if(CMB_ENABLE_SANITIZERS)
