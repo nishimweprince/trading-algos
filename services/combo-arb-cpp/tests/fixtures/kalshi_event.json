@@ -1,0 +1,7 @@
+{"event":{"event_ticker":"KXHIGHNY-26NOV29","series_ticker":"KXHIGHNY","mutually_exclusive":true,"collateral_return_type":"MECNET",
+ "settlement_sources":[{"name":"National Weather Service","url":"https://weather.gov"}],
+ "markets":[
+  {"ticker":"KXHIGHNY-26NOV29-T40","title":"High below 40","yes_sub_title":"39 or below","strike_type":"less","cap_strike":40,"rules_primary":"If the high is below 40","rules_secondary":"","close_time":"2026-11-30T04:59:00Z","can_close_early":false},
+  {"ticker":"KXHIGHNY-26NOV29-B40","title":"High 40-44","yes_sub_title":"40 to 44","strike_type":"between","floor_strike":40,"cap_strike":44,"rules_primary":"If the high is between 40 and 44","rules_secondary":"","close_time":"2026-11-30T04:59:00Z"},
+  {"ticker":"KXHIGHNY-26NOV29-T44","title":"High above 44","yes_sub_title":"45 or above","strike_type":"greater","floor_strike":44,"rules_primary":"If the high is above 44","rules_secondary":"","close_time":"2026-11-30T04:59:00Z"}
+ ]}}

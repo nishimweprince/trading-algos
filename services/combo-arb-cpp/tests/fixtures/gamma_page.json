@@ -1,0 +1,6 @@
+{"data":[
+ {"conditionId":"0xaaa","question":"Will Alpha win the 2026 award?","description":"Resolves YES if Alpha wins. If no listed candidate wins, the market resolves to Other.","clobTokenIds":"[\"111\", \"112\"]","negRisk":true,"negRiskMarketID":"0xg1","groupItemTitle":"Alpha","feeType":"culture_fees","orderPriceMinTickSize":0.01,"orderMinSize":5,"endDate":"2026-12-31T12:00:00Z","secondsDelay":0,"events":[{"id":"9001"}]},
+ {"conditionId":"0xbbb","question":"Over 2.5 goals?","description":"Total goals in regulation.","clobTokenIds":"[\"221\", \"222\"]","sportsMarketType":"totals","line":2.5,"secondsDelay":1,"feeType":"sports_fees_v3","orderPriceMinTickSize":0.001,"orderMinSize":5,"endDate":"2026-11-29T20:00:00.000Z","events":[{"id":"9002"}]},
+ {"conditionId":"0xccc","question":"closed one","closed":true,"clobTokenIds":"[\"1\",\"2\"]"},
+ {"question":"no id"}
+]}
