@@ -1,0 +1,75 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "cmb/model/contract.hpp"
+#include "cmb/rel/block.hpp"
+
+// L2: venue-derived sports relations from a per-match score grid (PLAN §6.3).
+// Each typed market is a payoff function on the match state; Φ is the set of
+// payoff vectors the states produce, plus void worlds. Variables are only
+// those the match's markets reference. A goal count is 0..9 or the overflow
+// bucket "≥ 10"; a payoff that the overflow bucket does not determine is kFree.
+namespace cmb::rel {
+
+enum class Var : std::uint8_t { H, A, H1, A1, CH, CA };
+inline constexpr int kVars = 6;
+
+enum class Kind : std::uint8_t {
+  win,          // team wins (regulation), or draw when team == none
+  spread,       // team margin + line > 0 (push at 0 → 0.5)
+  total,        // H + A over / under line (push → 0.5)
+  team_total,   // team goals over / under line
+  exact_score,  // H == sh && A == sa
+  btts,         // H ≥ 1 && A ≥ 1
+  ht_win,       // first-half result, as `win` on (H1, A1)
+  fh_total,     // H1 + A1 over / under line
+  corners_total,
+  team_corners,
+};
+
+enum class Team : std::uint8_t { none, home, away };
+
+struct SportsMarket {
+  Kind kind = Kind::win;
+  Team team = Team::none;
+  bool over = true;  // totals: YES is Over
+  double line = 0;
+  int sh = 0;
+  int sa = 0;
+};
+
+// Interval of a variable in one state: [lo, hi], hi = kInf for overflow.
+inline constexpr int kInf = 1 << 20;
+struct State {
+  int lo[kVars]{};
+  int hi[kVars]{};
+};
+
+// YES payoff of a market in a state: 0, 0.5, 1 or kFree.
+[[nodiscard]] double payoff(const SportsMarket& m, const State& s) noexcept;
+
+// "Home vs. Away" (also "vs", "v", "@" with away first). False if unclear.
+bool parse_teams(const std::string& title, std::string& home, std::string& away);
+
+// A typed Polymarket market as a SportsMarket, or nullopt (excluded) when its
+// type is unsupported (player props), its team is ambiguous, or its outcomes
+// are not Yes/No or Over/Under.
+[[nodiscard]] std::optional<SportsMarket> classify(const model::Contract& c, const std::string& home,
+                                                   const std::string& away, std::string& why);
+
+struct GridLimits {
+  int max_states = 20'000;
+  int max_members = 48;
+};
+
+// One block per match (contracts sharing an event_id with a parseable title).
+std::vector<Block> build_l2(const std::vector<model::Contract>& contracts, const GridLimits& limits = {});
+
+// Pairwise implications and exclusions implied by a block's worlds (for the
+// catalog report and the historical check). Conservative over kFree.
+std::vector<Relation> derive_pairwise(const Block& block);
+
+}  // namespace cmb::rel

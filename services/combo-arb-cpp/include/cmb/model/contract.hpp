@@ -32,6 +32,8 @@ struct Contract {
   std::string event_id;        // Polymarket event id / Kalshi event_ticker
   std::string group_id;        // Polymarket negRiskMarketID / Kalshi event_ticker when mutually exclusive
   std::string group_item;      // groupItemTitle / yes_sub_title
+  std::string event_title;     // Polymarket events[0].title ("Home vs. Away")
+  std::vector<std::string> outcomes;  // Polymarket outcomes; token 0 is outcomes[0]
   std::string yes_token;       // Polymarket clobTokenIds[0]
   std::string no_token;        // Polymarket clobTokenIds[1]
   std::int64_t end_unix = 0;
