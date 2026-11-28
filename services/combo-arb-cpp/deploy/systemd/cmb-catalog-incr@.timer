@@ -1,0 +1,10 @@
+[Unit]
+Description=cmb catalog incremental pull every 15 min (%i)
+
+[Timer]
+OnCalendar=*:2/15
+RandomizedDelaySec=30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

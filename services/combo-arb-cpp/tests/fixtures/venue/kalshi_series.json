@@ -1,0 +1,1 @@
+{"series": [{"ticker": "KXBTCD", "fee_type": "quadratic", "fee_multiplier": 1, "settlement_sources": [{"name": "CF Benchmarks", "url": "https://www.cfbenchmarks.com"}]}, {"ticker": "KXHALF", "fee_type": "quadratic_with_maker_fees", "fee_multiplier": 0.5}, {"ticker": "KXODD", "fee_type": "flat", "fee_multiplier": 1}]}

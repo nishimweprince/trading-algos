@@ -1,0 +1,13 @@
+# cloudflared ingress for the cmb status pages (127.0.0.1 only), as the repo's
+# other services do (infra/cloudflare/README.md). Put Cloudflare Access (email
+# allowlist) in front before sharing. One per host.
+tunnel: <tunnel-id>
+credentials-file: /etc/cloudflared/<tunnel-id>.json
+ingress:
+  # Contabo: cmb-poly
+  - hostname: cmb-poly.<your-domain>
+    service: http://127.0.0.1:8096
+  # Hetzner: cmb-kalshi (separate tunnel/config on that host)
+  # - hostname: cmb-kalshi.<your-domain>
+  #   service: http://127.0.0.1:8097
+  - service: http_status:404

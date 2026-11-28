@@ -1,0 +1,145 @@
+# cmb runbook (paper)
+
+Phase P: both hosts run paper only. No orders are sent, and no keys with
+trading permission are needed.
+
+| Host | App | Status port | WireGuard |
+|---|---|---|---|
+| Contabo FR | cmb-poly (Polymarket + Kalshi mirror, link client) | 8096 | 10.66.0.1 |
+| Hetzner ASH | cmb-kalshi (Kalshi, link server) | 8097 | 10.66.0.2 |
+
+## Bring-up, in order
+
+1. **User and directories** (each host):
+
+   ```sh
+   sudo useradd -r -m -d /opt/cmb cmb
+   sudo install -d -o cmb -g cmb /var/lib/cmb-poly
+   ```
+
+   On Hetzner the directory is `cmb-kalshi`. The hosts need chrony (offsets over
+   250 ms engage the kill switch).
+2. **WireGuard:** follow `deploy/wireguard/README.md`. `ping 10.66.0.2` from
+   Contabo should show about 94 ms.
+3. **Env files:**
+   - Copy `config/cmb-poly.example.env` to `/etc/cmb-poly.env` (and the kalshi
+     one to `/etc/cmb-kalshi.env`), mode 600, owner cmb.
+   - Fill in `CMB_LINK_SECRET` (the same on both hosts), the read-only Kalshi
+     key (`KALSHI_API_KEY_ID`, `KALSHI_PRIVATE_KEY_PATH`; Contabo needs it for
+     the L4 mirror) and the alert destinations.
+   - Keep inline comments out: systemd would read them as part of the value.
+4. **Deploy** from a workstation with the repo:
+
+   ```sh
+   deploy/deploy.sh hetzner kalshi
+   deploy/deploy.sh contabo poly
+   ```
+
+   This builds on the host, runs `ctest` and `cmb_check`, installs the binaries
+   and units, and starts the catalog timers and the app. Deploy Hetzner first,
+   so the link server is up when Contabo dials.
+5. **First catalog:** the full timer runs a minute after boot. To run it now:
+
+   ```sh
+   sudo systemctl start cmb-catalog-full@poly
+   ```
+
+   The Polymarket pull takes about 8 min (~1,500 keyset pages of 100); Kalshi
+   takes about 40 s. Until it exists the app has no blocks.
+6. **Contabo CPU affinity:** measure the cores mt5-ic and ic-m8 use (`ps -eLo
+   psr,comm | sort | uniq -c`). Then set them in a drop-in:
+
+   ```sh
+   sudo systemctl edit cmb-poly
+   ```
+
+   Add `[Service]` and `CPUAffinity=<other cores>`. `CPUQuota=150%`,
+   `MemoryMax=3G`, `Nice=10` and an idle IO class are already in the unit.
+7. **Checks:**
+
+   ```sh
+   cmb_check --env /etc/cmb-poly.env
+   ```
+
+   Every line should read `ok`. Then open the status page through the
+   cloudflared tunnel (`deploy/cloudflared/`) and confirm feeds connected,
+   `books_valid` rising, and `link.up` true.
+
+## The subscription ramp
+
+`CMB_LAYERS` starts at `L1,L2`. Widen it one step at a time (`L1,L2,L3a`, then
+`…,L4`, then `…,L3b`) and restart. At each step, watch CPU, message rate and
+`eval_us` on the status page. If the cgroup throttles the app for 5 minutes,
+the app drops the last layer itself and alerts. ic-m8 always keeps its share.
+
+## Acceptance (M3, 24 h)
+
+- Polymarket book agreement (`book_agree / (book_agree + book_disagree)`) is at
+  least 97%.
+- Kalshi has no unrecovered seq gaps: a gap reconnects and resubscribes from
+  snapshots, so `feeds[].reconnects` stays small.
+- CPU stays within the cap with L1+L2 subscribed.
+- **Verify on Hetzner with the key:** `trade` and `market_lifecycle_v2` field
+  names, which are parsed tolerantly. Compare a settled market's `resolve` line
+  in the recording with the venue.
+
+## Kill switch
+
+- The file is `$CMB_STATE_DIR/KILL`, and its first line is the reason.
+- It is engaged by:
+  - the daily loss stop ($50);
+  - three bad unwinds within 1 h;
+  - a settled portfolio paying below its worst case (a relation bug: excise
+    the relation, and the layer's PREREG count restarts);
+  - clock skew over 250 ms;
+  - `POST /kill` on the status port;
+  - the **peer** host over the link (kills propagate both ways).
+- **It is cleared only by hand:** find the cause, then
+  `rm $CMB_STATE_DIR/KILL` on that host (and on the peer, if the kill
+  propagated).
+
+## The link
+
+- `link.up` on the status page shows the link state.
+- When the link is down:
+  - cross-venue (L4) entries stop, since the peer snapshot goes stale after
+    15 s;
+  - each host keeps trading its own venue on paper;
+  - an alert fires after 30 s.
+- If a hello is refused (`rejected_hellos`), the secrets differ or the clocks
+  do.
+
+## Recordings and replay
+
+- Hourly `rec-<venues>-YYYYMMDD-HH.jsonl.gz` files live in
+  `$CMB_RECORD_DIR`. Files with an acted window move to `keep/` and are kept
+  for good; the rest form a 48 h ring capped by size.
+- Any file replays on its own, and gives the same journal the app wrote:
+
+  ```sh
+  cmb_replay --env /etc/cmb-poly.env --in rec-P,K-20261129-14.jsonl.gz --journal /tmp/j.jsonl
+  ```
+
+## L3b (LLM relations)
+
+- The tool runs offline on any machine with the catalog files:
+
+  ```sh
+  cd tools/relations_llm && uv run cmb-relations-llm --env tools.env \
+    --catalog current-poly.jsonl current-kalshi.jsonl --out relations_llm.jsonl --pilot 1000
+  ```
+
+  Pilot 1,000 pairs first to measure the cost per kept relation.
+- Copy the file to the host and set `CMB_L3B_FILE`. Add `L3b` to `CMB_LAYERS`
+  only after the M8 hand check (100 relations, 0 invalid) and, if Jev is used,
+  its trial (`python -m relations_llm.jev_trial`).
+- Relations whose rules changed since the audit are dropped automatically on
+  load.
+
+## Known limits (2026-11-28)
+
+- **L4 soccer finds nothing by construction.** Kalshi settles cancelled or
+  abandoned games at a "fair price", which leaves no guaranteed cross-venue
+  position. The layer runs and reports why. L4 crypto is rejected because the
+  indices differ (Binance candles vs CF Benchmarks BRTI).
+- **Polymarket team-name moneylines** (cricket and others) are excluded from L2.

@@ -1,0 +1,35 @@
+# cmb-poly — paper detection and simulation for Polymarket (+ the Kalshi mirror
+# for L4), on Contabo. Contabo also runs ic-m8 with real money: cmb-poly gets a
+# hard CPU/memory cap and the lowest scheduling priority, and steps its
+# subscription ramp back itself when the cap binds (PLAN §12.3).
+[Unit]
+Description=cmb-poly (combinatorial arbitrage, PAPER)
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+User=cmb
+Group=cmb
+WorkingDirectory=/opt/cmb
+EnvironmentFile=/etc/cmb-poly.env
+ExecStart=/opt/cmb/bin/cmb_poly --env /etc/cmb-poly.env
+ExecStopPost=-/opt/cmb/bin/cmb-alert.sh
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+CPUQuota=150%
+MemoryMax=3G
+Nice=10
+IOSchedulingClass=idle
+# Keep off the cores mt5-ic and ic-m8 use: measure first (RUNBOOK), then set
+# CPUAffinity in a drop-in (systemctl edit cmb-poly).
+LimitNOFILE=65536
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/cmb-poly
+
+[Install]
+WantedBy=multi-user.target

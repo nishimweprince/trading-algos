@@ -53,6 +53,8 @@ exclude = [
   "services/crossex-arbitrage",
   "services/hyperliquid-arb",
   "services/pk-maker-cpp",
+  # combo-arb-cpp is C++; its offline LLM tool (tools/relations_llm) is a standalone uv project.
+  "services/combo-arb-cpp",
   "services/jito-arb",
   # solcarry is a standalone research package with its own venv (services/solcarry/.venv).
   "services/solcarry",
