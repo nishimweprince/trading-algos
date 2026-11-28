@@ -44,7 +44,7 @@ if(CMB_ENABLE_SANITIZERS)
   target_link_options(cmb_core PUBLIC -fsanitize=address,undefined)
 endif()
 
-foreach(app cmb_replay)
+foreach(app cmb_replay cmb_catalog cmb_poly cmb_kalshi cmb_check)
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/apps/${app}.cpp)
     add_executable(${app} apps/${app}.cpp)
     target_link_libraries(${app} PRIVATE cmb_core)

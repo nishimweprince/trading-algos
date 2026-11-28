@@ -1,5 +1,7 @@
 #include "cmb/model/catalog_load.hpp"
 
+#include <map>
+
 #include "cmb/common/time.hpp"
 
 namespace cmb::model {
@@ -41,6 +43,11 @@ bool parse_gamma_market(const json::Value& m, Contract& c, std::string& error) {
     error = "closed";
     return false;
   }
+  // Only markets with a live order book (both flags are absent in older fixtures).
+  if (!m["acceptingOrders"].boolean_or(true) || !m["enableOrderBook"].boolean_or(true)) {
+    error = "not accepting orders";
+    return false;
+  }
   const auto tokens = string_list(m["clobTokenIds"]);
   if (tokens.size() != 2) {
     error = "clobTokenIds";
@@ -63,7 +70,18 @@ bool parse_gamma_market(const json::Value& m, Contract& c, std::string& error) {
   }
   c.seconds_delay = m["secondsDelay"].number_or(0);
   c.fee_type = str(m["feeType"]);
-  c.fee_rate = m["feeRate"].number_or(0);  // filled from /fee-rate by the fetcher
+  // Fees from Gamma's feeSchedule (rate, exponent); a market with fees off pays 0.
+  if (const auto fs = m["feeSchedule"]; fs.is_object() && m["feesEnabled"].boolean_or(true)) {
+    c.fee_rate = fs["rate"].number_or(0);
+    c.fee_exponent = fs["exponent"].number_or(1);
+  } else {
+    c.fee_rate = m["feeRate"].number_or(0);  // hand-written fixtures
+  }
+  c.resolution_source = str(m["resolutionSource"]);
+  {
+    std::int64_t t = 0;
+    if (m["gameStartTime"].is_string() && iso_to_unix(m["gameStartTime"].raw(), t)) c.start_unix = t;
+  }
   c.tick = m["orderPriceMinTickSize"].number_or(0.01);
   c.min_size = m["orderMinSize"].number_or(5);
   c.end_unix = unix_of(m["endDate"]);
@@ -77,7 +95,8 @@ bool parse_gamma_market(const json::Value& m, Contract& c, std::string& error) {
 }
 
 void parse_gamma_page(const json::Value& root, std::vector<Contract>& out, std::size_t& skipped) {
-  const auto list = root.is_array() ? root : root["data"];
+  // An array, Gamma keyset {"markets":[…],"next_cursor":…}, or {"data":[…]}.
+  const auto list = root.is_array() ? root : root["markets"].is_array() ? root["markets"] : root["data"];
   if (!list.is_array()) return;
   for (const auto m : list) {
     Contract c;
@@ -86,6 +105,16 @@ void parse_gamma_page(const json::Value& root, std::vector<Contract>& out, std::
       out.push_back(std::move(c));
     else
       ++skipped;
+  }
+}
+
+void parse_kalshi_events_page(const json::Value& root, const json::Value& fee_mults, std::vector<Contract>& out,
+                              std::size_t& skipped) {
+  for (const auto ev : root["events"]) {
+    const std::string series = str(ev["series_ticker"]);
+    const double mult = fee_mults[series].number_or(0.07);
+    std::string error;
+    if (!parse_kalshi_event(ev, mult, out, error)) ++skipped;
   }
 }
 
@@ -124,6 +153,7 @@ bool parse_kalshi_event(const json::Value& root, double fee_mult, std::vector<Co
     c.has_floor = m["floor_strike"].number(c.floor_strike);
     c.has_cap = m["cap_strike"].number(c.cap_strike);
     c.can_close_early = m["can_close_early"].boolean_or(false);
+    if (m["status"].is_string() && m["status"].raw() != "active" && m["status"].raw() != "open") continue;
     c.end_unix = unix_of(m["close_time"]);
     c.settlement_sources = sources;
     c.kalshi_fee_mult = fee_mult;
@@ -132,6 +162,16 @@ bool parse_kalshi_event(const json::Value& root, double fee_mult, std::vector<Co
     out.push_back(std::move(c));
   }
   return true;
+}
+
+void dedupe_latest(std::vector<Contract>& cs) {
+  std::map<ContractId, std::size_t> last;
+  for (std::size_t i = 0; i < cs.size(); ++i) last[cs[i].id] = i;
+  std::vector<Contract> out;
+  out.reserve(last.size());
+  for (std::size_t i = 0; i < cs.size(); ++i)
+    if (last[cs[i].id] == i) out.push_back(std::move(cs[i]));
+  cs = std::move(out);
 }
 
 }  // namespace cmb::model

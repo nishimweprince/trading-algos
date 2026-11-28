@@ -52,9 +52,12 @@ bool iso_to_unix(std::string_view s, std::int64_t& out) noexcept {
       if (!digits(s, i + 1, 2, oh)) return false;
       std::size_t j = i + 3;
       if (j < s.size() && s[j] == ':') ++j;
-      if (!digits(s, j, 2, om)) return false;
+      if (j < s.size()) {  // "+00" alone is allowed (Gamma gameStartTime)
+        if (!digits(s, j, 2, om)) return false;
+        j += 2;
+      }
       offset = (s[i] == '+' ? 1 : -1) * (oh * 3600 + om * 60);
-      i = j + 2;
+      i = j;
     }
   }
   if (i != s.size() || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) return false;

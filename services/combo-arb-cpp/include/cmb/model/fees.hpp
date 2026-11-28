@@ -7,8 +7,12 @@
 // Taker fees (PLAN §7.4). Every price the detector sees is fee-adjusted.
 namespace cmb::model {
 
-// Polymarket: fee per share r·p·(1−p).
-[[nodiscard]] inline double poly_fee_per_share(double rate, double p) noexcept { return rate * p * (1.0 - p); }
+// Polymarket: fee per share r·(p(1−p))^e (Gamma feeSchedule; e = 1 on every
+// market seen 2026-11-28, which is the paper's r·p·(1−p)).
+[[nodiscard]] inline double poly_fee_per_share(double rate, double p, double exponent = 1.0) noexcept {
+  const double x = p * (1.0 - p);
+  return rate * (exponent == 1.0 ? x : std::pow(x, exponent));
+}
 
 // Kalshi: ceil-to-cent of mult·C·P·(1−P) per order, C contracts at price P.
 [[nodiscard]] inline double kalshi_order_fee(double mult, double contracts, double p) noexcept {
@@ -19,7 +23,7 @@ namespace cmb::model {
 // Fee per unit for an order of `qty` at `p` on this contract.
 [[nodiscard]] inline double fee_per_unit(const Contract& c, double p, double qty) noexcept {
   if (qty <= 0) return 0;
-  if (c.id.venue == Venue::P) return poly_fee_per_share(c.fee_rate, p);
+  if (c.id.venue == Venue::P) return poly_fee_per_share(c.fee_rate, p, c.fee_exponent);
   return kalshi_order_fee(c.kalshi_fee_mult, qty, p) / qty;
 }
 

@@ -24,4 +24,12 @@ void parse_gamma_page(const json::Value& root, std::vector<Contract>& out, std::
 // one Contract per market. `fee_mult` is the series multiplier.
 bool parse_kalshi_event(const json::Value& root, double fee_mult, std::vector<Contract>& out, std::string& error);
 
+// A Kalshi /events page ({"events":[…]}) with the taker fee multiplier per
+// series ({"KXBTCD":0.07,…}; missing series: 0.07).
+void parse_kalshi_events_page(const json::Value& root, const json::Value& fee_mults, std::vector<Contract>& out,
+                              std::size_t& skipped);
+
+// Later entries replace earlier ones with the same id (incremental pages).
+void dedupe_latest(std::vector<Contract>& contracts);
+
 }  // namespace cmb::model

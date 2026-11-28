@@ -155,7 +155,7 @@ void PaperSim::match(const Order& o) {
       if (ledger_) ledger_->consume(token, side, lvl.key, q, lvl.size);
       notional += px * q;
       fees += c.id.venue == model::Venue::K ? model::kalshi_order_fee(c.kalshi_fee_mult, q, px)
-                                            : model::poly_fee_per_share(c.fee_rate, px) * q;
+                                            : model::poly_fee_per_share(c.fee_rate, px, c.fee_exponent) * q;
       filled += q;
       left -= q;
     }

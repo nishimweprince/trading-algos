@@ -1,5 +1,7 @@
 #pragma once
 // Loopback servers for network tests, forked from pk-maker-cpp tests/test_net.cpp.
+// Shared by several test files, so not every helper is used in each.
+#pragma GCC diagnostic ignored "-Wunused-function"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <openssl/evp.h>

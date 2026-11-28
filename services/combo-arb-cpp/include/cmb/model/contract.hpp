@@ -46,7 +46,10 @@ struct Contract {
   bool has_line = false;
   double seconds_delay = 0;     // order hold (secondsDelay)
   std::string fee_type;         // feeType
-  double fee_rate = 0;          // r in r·p·(1−p) (Polymarket) — from /fee-rate
+  double fee_rate = 0;          // Polymarket feeSchedule.rate: fee/share = r·(p(1−p))^exponent
+  double fee_exponent = 1;      // feeSchedule.exponent
+  std::int64_t start_unix = 0;  // gameStartTime (sports), for cross-venue pairing
+  std::string resolution_source;
 
   // Kalshi
   std::string series;

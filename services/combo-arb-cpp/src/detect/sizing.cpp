@@ -44,7 +44,7 @@ Sized evaluate_legs(const SizingInput& in, std::vector<Leg> legs) {
       if (q <= 0) continue;
       const double px = lvl.px();
       const double fee = c.id.venue == model::Venue::K ? model::kalshi_order_fee(c.kalshi_fee_mult, q, px)
-                                                       : model::poly_fee_per_share(c.fee_rate, px) * q;
+                                                       : model::poly_fee_per_share(c.fee_rate, px, c.fee_exponent) * q;
       notional += px * q;
       fees += fee;
       capital += (leg.dir == Dir::buy ? px * q : (1.0 - px) * q) + fee;

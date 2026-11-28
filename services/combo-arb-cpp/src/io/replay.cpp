@@ -109,6 +109,11 @@ bool Replay::step(const std::string& line, std::string& error) {
     model::parse_gamma_page(root["data"], catalog_, skipped);
     return true;
   }
+  if (type == "kalshi_events") {
+    std::size_t skipped = 0;
+    model::parse_kalshi_events_page(root["data"], root["fee_mults"], catalog_, skipped);
+    return true;
+  }
   if (type == "kalshi_event") {
     return model::parse_kalshi_event(root["data"], root["fee_mult"].number_or(0.07), catalog_, error);
   }
@@ -147,6 +152,7 @@ void Replay::finish() {
 }
 
 void Replay::build() {
+  model::dedupe_latest(catalog_);
   std::vector<rel::Block> blocks = rel::build_l1(catalog_, {});
   auto l2 = rel::build_l2(catalog_);
   for (auto& b : l2) blocks.push_back(std::move(b));
