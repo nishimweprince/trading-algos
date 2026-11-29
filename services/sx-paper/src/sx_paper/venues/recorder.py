@@ -32,6 +32,7 @@ import httpx
 
 from ..detector import Detector, Outcome
 from ..guarantee import Leg, guaranteed_profit
+from ..memory import collect_forever, rss_mb
 from ..probe.live import Sink
 from .base import Quote
 from .catalog import Catalog, Game
@@ -71,6 +72,7 @@ class Recorder:
         self.root = Path(a.out) / time.strftime("live-%Y%m%dT%H%MZ", time.gmtime())
         self.root.mkdir(parents=True, exist_ok=True)
         self.quotes_sink = Sink(self.root, "quotes")
+        self.mem: dict = {"rss_mb": rss_mb(), "gc_ms": None, "gc_freed": None}
         self.windows_sink = Sink(self.root, "windows")
         self.hedges_sink = Sink(self.root, "hedges")
         enabled = {v.strip() for v in a.venues.split(",") if v.strip()}
@@ -405,6 +407,7 @@ class Recorder:
             "started": self.t_start,
             "run_dir": str(self.root),
             "build": os.environ.get("SXP_BUILD", "dev"),
+            "memory": {**self.mem, "rss_mb": rss_mb()},
             "venues": venues,
             "games": len(self.catalog.games),
             "games_multi": multi,
@@ -455,6 +458,7 @@ class Recorder:
                 if self.adapters[name].health.enabled:
                     asyncio.create_task(self.poll_loop(http, name))
             asyncio.create_task(self.scan_loop())
+            asyncio.create_task(collect_forever(self.mem))
             t_end = time.time() + self.a.minutes * 60 if self.a.minutes else None
             while t_end is None or time.time() < t_end:
                 await asyncio.sleep(30)

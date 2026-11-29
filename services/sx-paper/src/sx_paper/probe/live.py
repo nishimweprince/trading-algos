@@ -8,6 +8,8 @@ Records, with local receive time in UTC nanoseconds:
   map-*.json          SX (marketHash, outcome) -> Polymarket token for every listed SX
                       market that maps; only these tokens are subscribed
   meta-*.json         SX /metadata/obv3 (betting delays) at each refresh
+  fees-*.json         the account's SX fee schedule (/user/fees-v3), at start and daily,
+                      when SX_API_KEY (read-only) is set
 
 Covers SX markets in mapped leagues with game time in [now - back_h, now + ahead_h].
 Run it on a VM, not a laptop: it is meant to cover several game days.
@@ -30,6 +32,7 @@ import httpx
 import websockets
 
 from ..match import SOCCER, SX_LEAGUE_SPORT, SX_LEAGUE_TO_PM_SERIES, group_games, map_sx_market
+from ..memory import collect_forever, rss_mb
 from ..poly import GAMMA, UA, WS_MARKET, iso
 from ..sx import BASE as SX_BASE
 from ..sx import parse_ts
@@ -40,6 +43,26 @@ SHARD = 200  # assets per Polymarket WebSocket connection
 HIST_NS = 180 * 1_000_000_000  # in-memory top-of-book history per token, for live scoring
 SCORE_AFTER_S = 61.0  # score a bet once its 60 s markout exists
 SIZE_EVERY_NS = 1_000_000_000  # size-only top-of-book changes are logged at most 1/s per token
+MAP_KEEP_S = 24 * 3600  # keep mapping rows this long past back_h (late tape rows still map)
+
+
+def compact_shards(
+    shards: list[list[str]], live: set[str], min_live: float = 0.5
+) -> tuple[list[int], list[str]]:
+    """Shards to retire and the live tokens they still carry.
+
+    A shard is retired once fewer than `min_live` of its tokens are still in the catalog
+    (games that ended or left the window). Its live tokens go back into new shards.
+    """
+    retire, keep = [], []
+    for i, sh in enumerate(shards):
+        if not sh:
+            continue
+        alive = [t for t in sh if t in live]
+        if len(alive) < min_live * len(sh):
+            retire.append(i)
+            keep += alive
+    return retire, keep
 
 
 def now_ns() -> int:
@@ -101,6 +124,7 @@ class Recorder:
         self.league_ids: dict[int, str] = {}
         self.tok_id: dict[str, int] = {}
         self.stats = {"sx_rows": 0, "pm_msgs": 0, "pm_tops": 0, "sx_errors": 0, "pm_reconnects": 0}
+        self.mem: dict = {"rss_mb": rss_mb(), "gc_ms": None, "gc_freed": None, "retired": 0}
         # live scoring (same rule as the offline report; see score.py)
         self.params = Params(a.react_ms, a.theta, a.sx_maker_fee, 0.0, a.capture)
         self.tally = Tally(self.params)
@@ -115,6 +139,7 @@ class Recorder:
         self.last = {"sx_ok": 0.0, "pm_msg": 0.0, "catalog": 0.0}
         self.connected: set[int] = set()
         self.n_markets = 0
+        self.fees: dict | None = None
 
     # ---------- Polymarket catalog ----------
     async def _sx(self, http: httpx.AsyncClient, path: str, **params) -> dict:
@@ -123,6 +148,21 @@ class Recorder:
         )
         r.raise_for_status()
         return r.json()["data"]
+
+    async def record_fees(self, http: httpx.AsyncClient) -> None:
+        """Account fee schedule (GET /user/fees-v3, read-only key) into fees-*.json."""
+        key = os.environ.get("SX_API_KEY")
+        if not key:
+            return
+        try:
+            r = await http.get(f"{SX_BASE}/user/fees-v3", headers={"x-sx-api-key": key})
+            r.raise_for_status()
+            self.fees = r.json()["data"]
+            stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+            (self.root / f"fees-{stamp}.json").write_text(json.dumps(self.fees))
+            print(f"sx fees: {self.fees}", flush=True)
+        except Exception as e:
+            print(f"sx fees: {type(e).__name__}", flush=True)  # never echo the key
 
     async def _pm_games(self, http: httpx.AsyncClient, sid: int, t0: float, t1: float) -> list:
         evs, off = [], 0
@@ -198,6 +238,9 @@ class Recorder:
         (self.root / f"map-{stamp}.json").write_text(json.dumps(rows))
         for r in rows:
             self.mapping[(r["marketHash"], r["outcome_one"])] = r
+        old = t - (self.a.back_h * 3600 + MAP_KEEP_S)
+        for k in [k for k, r in self.mapping.items() if float(r["gameTime"]) < old]:
+            del self.mapping[k]
         self.n_markets = len({r["marketHash"] for r in rows})
         self.last["catalog"] = time.time()
         try:
@@ -207,11 +250,27 @@ class Recorder:
         except Exception as e:
             print(f"sx metadata: {e}", flush=True)
         toks = {r[k] for r in rows for k in ("token_x", "token_not_x")}
+        if rows:  # an empty catalog (API outage) must not unsubscribe everything
+            retire, _ = compact_shards(self.shards, toks)
+            for idx in retire:
+                task = self.ws_tasks.pop(idx, None)
+                if task:
+                    task.cancel()
+                self.connected.discard(idx)
+                for tok in self.shards[idx]:
+                    self.books.pop(tok, None)
+                    if tok not in toks:
+                        self.hist.pop(tok, None)
+                self.shards[idx] = []
+            self.mem["retired"] += len(retire)
+        self.tokens = {tok for sh in self.shards for tok in sh}
         added = toks - self.tokens
         self.tokens |= toks
         # Short ids keep pm_top small. A one-off small write; blocking is fine here.
         with open(self.root / "tokens.jsonl", "a") as f:  # noqa: ASYNC230
             for tok in sorted(added):
+                if tok in self.tok_id:  # re-subscribed after its shard was retired
+                    continue
                 self.tok_id[tok] = len(self.tok_id)
                 f.write(json.dumps({"i": self.tok_id[tok], "k": tok}) + "\n")
         n_mk = len({r["marketHash"] for r in rows})
@@ -425,13 +484,18 @@ class Recorder:
             "build": os.environ.get("SXP_BUILD", "dev"),
             "run_dir": str(self.root),
             "params": self.params.__dict__,
+            "fees": self.fees,
             "venues_port": self.a.venues_port,
             "health": {
                 "sx_poll_age_s": now - self.last["sx_ok"] if self.last["sx_ok"] else None,
                 "pm_msg_age_s": now - self.last["pm_msg"] if self.last["pm_msg"] else None,
                 "catalog_age_s": now - self.last["catalog"] if self.last["catalog"] else None,
                 "shards_up": len(self.connected),
-                "shards": len(self.shards),
+                "shards": sum(1 for sh in self.shards if sh),
+                "shards_retired": self.mem["retired"],
+                "rss_mb": rss_mb(),
+                "gc_ms": self.mem["gc_ms"],
+                "gc_freed": self.mem["gc_freed"],
                 "books": len(self.books),
                 "tokens": len(self.tokens),
                 "sx_markets_mapped": self.n_markets,
@@ -513,8 +577,10 @@ class Recorder:
             await asyncio.start_server(self._http, self.a.ui_host, self.a.ui_port)
             print(f"ui on http://{self.a.ui_host}:{self.a.ui_port}", flush=True)
         async with httpx.AsyncClient(headers=UA, timeout=30) as http:
+            await self.record_fees(http)
             await self.refresh_catalog(http)
             asyncio.create_task(self.sx_poll(http))
+            asyncio.create_task(collect_forever(self.mem))
             t_end = time.time() + self.a.minutes * 60 if self.a.minutes else None
             last_cat = time.time()
             while t_end is None or time.time() < t_end:
@@ -522,12 +588,15 @@ class Recorder:
                 self.tape.flush()
                 self.top.flush()
                 print(
-                    f"{time.strftime('%H:%M:%S', time.gmtime())} {self.stats} books={len(self.books)}",
+                    f"{time.strftime('%H:%M:%S', time.gmtime())} {self.stats} books={len(self.books)}"
+                    f" rss_mb={rss_mb() or 0:.0f} gc_ms={self.mem['gc_ms']}",
                     flush=True,
                 )
                 if time.time() - last_cat > self.a.refresh_min * 60:
                     last_cat = time.time()
                     await self.refresh_catalog(http)
+                    if time.gmtime().tm_hour == 0 and time.gmtime().tm_min < self.a.refresh_min:
+                        await self.record_fees(http)  # once a day, for the gate-day check
         self.tape.flush()
         self.top.flush()
 

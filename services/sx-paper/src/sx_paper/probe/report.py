@@ -30,7 +30,7 @@ from pathlib import Path
 
 from ..sx import parse_ts
 from .common import med
-from .score import Params, delay_ms, score_bet, tstat
+from .score import GATE_EVENTS, GATE_FILLS, GATE_MEAN_C, GATE_T, Params, delay_ms, score_bet, tstat
 
 
 def read_jsonl(pattern: str):
@@ -57,6 +57,55 @@ class Series:
     def at(self, t_ns: int) -> tuple | None:
         i = bisect_right(self.t, t_ns)
         return self.rows[i - 1] if i else None
+
+
+def merge_windows(ws: list[tuple[int, int]]) -> tuple[list[int], list[int]]:
+    """Sorted, merged [lo, hi] windows as (starts, ends)."""
+    out: list[list[int]] = []
+    for lo, hi in sorted(ws):
+        if out and lo <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], hi)
+        else:
+            out.append([lo, hi])
+    return [w[0] for w in out], [w[1] for w in out]
+
+
+def windowed_series(rows, windows: dict) -> dict:
+    """Series that answer Series.at() exactly for any instant inside the given windows.
+
+    Keeps each token's rows inside its windows plus the last row before each window
+    (the state carried into it), instead of every row: a full load of 16 h of pm_top
+    took more than 1.5 GB (2026-11-29) and 7 days would not fit on the VM.
+    `rows` yields (key, t_ns, row_tuple) in per-token time order; `windows` maps key ->
+    (starts, ends) from merge_windows.
+    """
+    keep: dict = defaultdict(set)
+    last: dict = {}
+    ptr: dict = defaultdict(int)
+    for k, t, tup in rows:
+        w = windows.get(k)
+        if not w:
+            continue
+        j = ptr[k]
+        while j < len(w[0]) and w[0][j] < t:  # window j opened before this row
+            if k in last:
+                keep[k].add(last[k])
+            j += 1
+        ptr[k] = j
+        i = bisect_right(w[0], t) - 1
+        if i >= 0 and t <= w[1][i]:
+            keep[k].add(tup)
+        last[k] = tup
+    for k, w in windows.items():  # windows that open after the token's final row
+        if ptr[k] < len(w[0]) and k in last:
+            keep[k].add(last[k])
+    out = {}
+    for k, rs in keep.items():
+        s = Series()
+        s.rows = sorted(rs)
+        s.t = [r[0] for r in s.rows]
+        out[k] = s
+    return out
 
 
 def main() -> None:
@@ -108,21 +157,22 @@ def main() -> None:
     else:
         fill_time = a.fill_time
 
-    # ---- PM top-of-book for the tokens we need ----
-    need = {}
-    for _, m, _, _ in bets:
+    # ---- PM top-of-book, only around the instants the score reads ----
+    need: dict = defaultdict(list)
+    for _, m, bt, live in bets:
+        d = delay_ms(meta, m["sportId"], m["leagueId"], live) / 1000
+        lo = bt - a.react_ms / 1000 - 2
+        hi = bt + d + a.react_ms / 1000 + m["delay_s"] + 62  # 60 s markout + slack
         for k in ("token_x", "token_not_x"):
-            need[id_of.get(m[k], m[k])] = None
-    series: dict = defaultdict(Series)
-    for r in read_jsonl(str(run / "pm_top-*.jsonl*")):
-        if r["k"] in need:
-            s = series[r["k"]]
-            s.t.append(r["t"])
-            s.rows.append((r["t"], r["bb"], r["ba"], r["bs"], r["as"]))
-    for s in series.values():  # files are hourly and in order, but be safe
-        if any(s.t[i] > s.t[i + 1] for i in range(len(s.t) - 1)):
-            z = sorted(zip(s.t, s.rows, strict=True))
-            s.t, s.rows = [x for x, _ in z], [y for _, y in z]
+            need[id_of.get(m[k], m[k])].append((int(lo * 1e9), int(hi * 1e9)))
+    windows = {k: merge_windows(ws) for k, ws in need.items()}
+    series = windowed_series(
+        (
+            (r["k"], r["t"], (r["t"], r["bb"], r["ba"], r["bs"], r["as"]))
+            for r in read_jsonl(str(run / "pm_top-*.jsonl*"))
+        ),
+        windows,
+    )
 
     def top(tok: str, ts: float):
         s = series.get(id_of.get(tok, tok))
@@ -201,17 +251,48 @@ def main() -> None:
         "",
     ]
     ok = [r for r in out if r["quote_ok"]]
-    e = [100 * r["edge_real"] for r in ok]
-    events = len({r["eventId"] for r in ok})
-    passed = len(ok) >= 300 and events >= 50 and e and st.mean(e) >= 0.5 and tstat(e) >= 2.0
+    g = gate(ok)
     L.append(
-        f"- Quote-up fills {len(ok)} (need ≥ 300) across {events} events (need ≥ 50);"
-        f" mean realized {st.mean(e) if e else float('nan'):+.2f}¢/sh (need ≥ +0.50), t {tstat(e):.1f} (need ≥ 2.0)"
+        f"- Quote-up fills {g['fills']} (need ≥ {GATE_FILLS}) across {g['events']} events"
+        f" (need ≥ {GATE_EVENTS}); mean realized {g['mean']:+.2f}¢/sh (need ≥ +{GATE_MEAN_C:.2f}),"
+        f" t {g['t']:.1f} (need ≥ {GATE_T})"
     )
-    L.append(f"- **{'PASS' if passed else 'NOT YET / FAIL'}**")
+    L.append(
+        f"- Amendment 2 (§2.3a): event-clustered t {g['t_event']:.1f} (need ≥ {GATE_T});"
+        f" share-weighted mean {g['mean_w']:+.2f}¢/sh (need > 0)"
+    )
+    L.append(f"- **{'PASS' if g['pass'] else 'NOT YET / FAIL'}**")
     text = "\n".join(L) + "\n"
     (run / "report.md").write_text(text)
     print(text)
+
+
+def gate(ok: list[dict]) -> dict:
+    """PLAN.md §2.3 primary gate plus the §2.3a amendment-2 conditions, on quote-up fills."""
+    nan = float("nan")
+    e = [100 * r["edge_real"] for r in ok]
+    by_ev: dict = defaultdict(list)
+    for r, x in zip(ok, e, strict=True):
+        by_ev[r["eventId"]].append(x)
+    ev_means = [st.mean(v) for v in by_ev.values()]
+    w = sum(r["shares"] for r in ok)
+    g = {
+        "fills": len(ok),
+        "events": len(by_ev),
+        "mean": st.mean(e) if e else nan,
+        "t": tstat(e),
+        "t_event": tstat(ev_means),
+        "mean_w": 100 * sum(r["edge_real"] * r["shares"] for r in ok) / w if w else nan,
+    }
+    g["pass"] = bool(
+        g["fills"] >= GATE_FILLS
+        and g["events"] >= GATE_EVENTS
+        and g["mean"] >= GATE_MEAN_C
+        and g["t"] >= GATE_T
+        and g["t_event"] >= GATE_T
+        and g["mean_w"] > 0
+    )
+    return g
 
 
 def parse_ts_stamp(path: str) -> float:

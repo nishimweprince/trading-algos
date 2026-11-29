@@ -22,7 +22,7 @@ detector, executor) built and tested offline.
 |---|---|---|
 | SX in-play taker delay | NBA 4 s, NHL 5 s, NFL 3 s, EPL / UCL 6 s, La Liga / Serie A / Ligue 1 6 s, MLB 5 s; sport defaults 8 s (soccer 10 s, tennis 5 s); pregame 0 | `GET /metadata/obv3` → `bettingDelay` |
 | What the delay does | Only orders that take liquidity wait. They match against the book as it stands when the delay ends, and cancelling during the wait does not stop the match | docs.sx.bet/developers/betting-delays |
-| SX fees | Per account, charged on the **profit** of a winning leg (`makerPayoutFee`, `takerPayoutFee`); losing and void legs pay nothing | `GET /user/fees-v3` (needs key); our rate is **unknown** |
+| SX fees | Per account, charged on the **profit** of a winning leg (`makerPayoutFee`, `takerPayoutFee`); losing and void legs pay nothing | `GET /user/fees-v3` with the owner's read-only key, 2026-11-29: **maker 0**, taker 0.01, parlay maker/taker 0.05, refund 0 |
 | SX units | Odds = implied probability × 1e20 in the order placer's frame; USDC has 6 decimals; ladder step 0.125%; min order 1 USDC | metadata, docs |
 | SX public data | Only `/metadata/obv3`, `/trades-v3/public` (taker-side tape), `/markets/active`, `/leagues`. Order book and best odds need a key | auth matrix |
 | SX tape timing | `betTime` is the **fill** time: tape lag is 2.9 s pregame vs 3.2 s in-play, against an 8 s median delay | probe smoke run, 9 bets |
@@ -91,6 +91,68 @@ value before M5).
   sx-paper-venues on the same core, the probe's Polymarket frame lag stayed at p50 44 ms /
   p99 409 ms (baseline 43 / 493 ms).
 
+- **Window 4 ended early.** The window that started 2026-11-28 23:18:46Z was OOM-killed at
+  the unit's 2 GB cap at **2026-11-29 15:53:02Z, after 16.6 h**. systemd restarted the probe
+  at 15:53:13Z into `live-20261129T1553Z` on the same leaking build; that run is void and
+  was stopped for the fix. Cause: httpx Response cycles (Response ↔ BoundAsyncStream) sit
+  in Python 3.14's old GC generation, so every SX tape page stayed resident (652 dead
+  Responses, 163 MB after 30 min; one `gc.collect()` freed them in 63 ms). Window 4 is a
+  **pilot** (§2.4) and does not count toward the gate.
+
+### 2.3a AMENDMENTS (fixed 2026-11-29, before window 5 started)
+
+These were written after the window-4 pilot was scored. The primary gate is unchanged.
+The two added conditions only tighten it, and the pilot would already pass both, so
+neither was chosen to rescue a result.
+
+1. **Fee value settled.** The account's `makerPayoutFee` is **0** (read 2026-11-29). The
+   gate runs with `--sx-maker-fee 0` as the real value. Re-read `fees-v3` on the gate day.
+   If the value has changed, also run the gate with the new value. Both runs must PASS.
+2. **Two added PASS conditions** (all six must hold):
+   - an event-clustered t ≥ 2.0 (one mean per SX event, t over events), since fills
+     within a game are correlated
+   - a share-weighted mean realized edge > 0¢/sh, since the per-fill mean gives a
+     $5 bet the same weight as a $500 one
+   Both are printed by `sxp-probe-report`.
+3. **Continuity.** The 7 days must come from one process with no restarts. Any restart
+   (crash, OOM, deploy, host reboot) restarts the clock from the new run's start, with no
+   stitching of segments. The status page now shows RSS (cap 2 GB) and GC time, so a
+   leak is visible before it kills the run.
+4. **Code changes in window 5's build** (`sxp-probe-live`, `sxp-probe-report`). None of
+   them touch scoring (`score.py` is unchanged):
+   - a full `gc.collect()` every 30 s
+   - retirement of Polymarket shards whose tokens mostly left the catalog
+   - pruning of mapping rows over 24 h past the catalog window
+   - a report that keeps only the book rows around each scored instant; it is
+     byte-identical to the old report on window 1 (277/277 bets)
+5. **Windows 5+ log.** Window 5 started at the time recorded in the README's deploy
+   table and in the status page's `started` field (written below on deploy).
+
+### 2.4 Window-4 pilot (16.6 h, 2026-11-28 23:18Z to 2026-11-29 15:53Z; not counted)
+
+Pre-registered parameters (react 250 ms, θ 0.5¢, capture 25%, maker fee 0). Fill time
+is `bet`: tape lag is 1.69 s pregame and 1.65 s in-play against a 10 s median in-play
+delay, so `betTime` is the fill time.
+
+| Cut | Quote-up fills | Events | Mean ¢/sh | t |
+|---|---|---|---|---|
+| All (gate) | 282 | 82 | +0.89 | 3.95 |
+| Event-clustered | | 82 | +0.87 | 4.9 |
+| Share-weighted | 282 | | +0.60 | |
+| In-play | 247 | 69 | +0.96 | 3.75 |
+| Pregame | 35 | 22 | +0.40 | 2.3 |
+| Excluding NCAAF | 175 | 66 | +1.01 | 5.0 |
+| First / second half of fills | 141 / 141 | | +1.13 / +0.66 | 5.7 / 1.6 |
+
+- Paper profit at 25% capture was $134, of which NCAAF supplied $87 (Thanksgiving
+  weekend). Fills of $200 or more averaged +0.24¢ (t 0.5).
+- The hedge decays between T − 250 ms and the hedge instant: −0.84¢ in-play. Fills our
+  rule would have cancelled average −1.49¢. 12% of quote-up fills lack top-of-book hedge
+  depth, and those average +0.33¢.
+- Exploratory sensitivity: react 100 ms +1.07¢, 1 s +0.71¢. A 1% maker fee gives +0.84¢
+  (t 3.5), 2% gives t 1.8. Both are moot now that the fee is 0.
+- Pregame is weak, as in the history screen. In-play carries the result.
+
 Known biases of the probe, to report alongside the result:
 - **Capture.** We assume our quote would have received 25% of each fill at the tape
   price. We do not see the SX book (it needs a key), so queue position is unknown.
@@ -134,8 +196,8 @@ tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ rej
 
 ## 5. Risks
 
-- **SX fee rate unknown.** At 2% on profit, the pregame maker edge in §2.1 mostly
-  disappears.
+- **SX fee rate.** Settled: maker 0 and taker 1% on profit (2026-11-29). SX can change
+  per-account fees, so re-read `fees-v3` before M5 and M6.
 - **Capital is split across chains.** SX collateral is USDC on SX Rollup (chain 4162);
   Polymarket is on Polygon. Each hedge pair locks collateral on both until settlement.
 - **Polymarket orders are geoblocked from the US and France** (memory: Contabo FR is

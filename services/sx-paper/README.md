@@ -67,7 +67,19 @@ uv run --package sx-paper sxp-venues                     # all venues; --venues 
 
 `root@5.161.209.186` (key `~/Documents/Markets/VPS/hetzner-ash.pem`), beside pk-pmus.
 Code `/opt/sx-paper/src` (rsynced from the committed tree), venv `/opt/sx-paper/venv`,
-build stamp `SXP_BUILD` in `/etc/sx-paper.env`.
+build stamp `SXP_BUILD` in `/etc/sx-paper.env`. The same file (root, mode 600) holds the
+owner's **read-only** `SX_API_KEY`. The probe uses it only for `GET /user/fees-v3` (start and
+daily, saved as `fees-*.json`) and never logs it. The key must never be committed.
+
+Memory: both services run a full `gc.collect()` every 30 s (see `sx_paper/memory.py`). The
+probe's status page shows RSS against the 2 GB cap. Without the collection, window 4 was
+OOM-killed after 16.6 h. Score a long run with `sxp-probe-report`, which keeps only the book
+rows the score reads, on the VM:
+
+```bash
+systemd-run --wait --pipe -q -p MemoryMax=1500M -p Nice=19 -p AllowedCPUs=1 -p User=sxp \
+  /opt/sx-paper/venv/bin/sxp-probe-report /opt/sx-paper/data/probe/live-<stamp>
+```
 
 | Unit | What | Limits | Data |
 |---|---|---|---|

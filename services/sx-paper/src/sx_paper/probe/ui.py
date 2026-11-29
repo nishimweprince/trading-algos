@@ -245,6 +245,9 @@ function render(s) {
       num(h.pm_lag_ms_p50) ? ok(h.pm_lag_ms_p50 < 250) : ""],
     ["Reconnects", String((s.stats || {}).pm_reconnects ?? 0), ((s.stats || {}).pm_reconnects ?? 0) > 20 ? "bad" : ""],
     ["Disk free", `${fx(h.disk_free_gb, 1)} GB`, h.disk_free_gb < 10 ? "bad" : ""],
+    ["Memory", num(h.rss_mb) ? `${fx(h.rss_mb, 0)} MB of 2048 · gc ${fx(h.gc_ms, 0)} ms` : "—",
+      num(h.rss_mb) ? (h.rss_mb > 1500 ? "bad" : "good") : ""],
+    ["Shards retired", String(h.shards_retired ?? 0)],
   ]);
 
   chart(s.series || []);
