@@ -72,7 +72,13 @@ def test_sx_book_frames_and_versions():
     snap = {
         "version": "5",
         "outcomeOne": [],
-        "outcomeTwo": [{"percentageOdds": "45000000000000000000", "totalSize": "45000000"}],
+        "outcomeTwo": [
+            {
+                "percentageOdds": "45000000000000000000",
+                "size": "45000000",
+                "newestOrderCreatedAtMs": 1,
+            }
+        ],
     }
     assert b.apply(snap, "m1")
     assert not b.apply(snap, "m1")  # duplicate delivery

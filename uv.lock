@@ -153,6 +153,19 @@ wheels = [
 ]
 
 [[package]]
+name = "centrifuge-python"
+version = "0.7.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "protobuf" },
+    { name = "websockets" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5b/86/c25886d114d2030af6b3c316ad6d73d429a22f818f06f2c2f6c65710ab68/centrifuge_python-0.7.0.tar.gz", hash = "sha256:11252b45c3f6b6104cfb07fb0fcfc9d2d62832d2af14715dd16fdc5e9c6e5964", size = 97038, upload-time = "2026-10-20T20:05:08.455Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/74/b4/2c508b18972448fc80e035cb82c435719fe81ba830a604f00dc4fc18fc86/centrifuge_python-0.7.0-py3-none-any.whl", hash = "sha256:a60741e28d34644aa4b5a7b58ab04d36941821512177ce7e04c45b1b887588e8", size = 44461, upload-time = "2026-10-20T20:05:07.4Z" },
+]
+
+[[package]]
 name = "certifi"
 version = "2026.7.22"
 source = { registry = "https://pypi.org/simple" }
@@ -2248,6 +2261,7 @@ name = "sx-paper"
 version = "0.1.0"
 source = { editable = "services/sx-paper" }
 dependencies = [
+    { name = "centrifuge-python" },
     { name = "httpx" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -2262,6 +2276,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "centrifuge-python", specifier = ">=0.7,<0.8" },
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "websockets", specifier = ">=13" },

@@ -9,6 +9,7 @@ description = "SX Bet paper trading: maker-vs-taker traffic probe, then a guaran
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 dependencies = [
+  "centrifuge-python>=0.7,<0.8",
   "httpx>=0.27,<1",
   "numpy>=1.26",
   "websockets>=13",
@@ -19,6 +20,7 @@ sxp-probe-history = "sx_paper.probe.history:main"
 sxp-probe-live = "sx_paper.probe.live:main"
 sxp-probe-report = "sx_paper.probe.report:main"
 sxp-venues = "sx_paper.venues.recorder:main"
+sxp-books = "sx_paper.books.recorder:main"
 
 [dependency-groups]
 dev = [
@@ -39,3 +41,4 @@ testpaths = ["tests"]
 # The probe builds markdown tables from long f-strings; wrapping them hurts more than it helps.
 "src/sx_paper/probe/*.py" = ["E501"]
 "src/sx_paper/venues/*.py" = ["E501"]
+"src/sx_paper/books/*.py" = ["E501"]

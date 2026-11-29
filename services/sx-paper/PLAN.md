@@ -189,7 +189,7 @@ tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ rej
 |---|---|---|---|
 | M0 | Probe: 7-day VM recording + report against §2.3 | VM | Gate verdict written here |
 | M0v | Cross-venue monitor (sx-paper-venues): coverage, windows, hedge quality per venue | Running beside M0 | Window and hedge stats per venue pair after 7 days; decides which venue joins A's executor |
-| M1 | SX account + API key: `fees-v3`, `orderbook_v3` WebSocket, verify `sx_book` field names, record SX books beside the tape | Key (no funds) | 24 h of SX books on tape |
+| M1 | SX account + API key: `fees-v3`, `orderbook_v3` WebSocket, verify `sx_book` field names, record SX books beside the tape. **Built 2026-11-29:** read-only key, fees read (maker 0), fields verified (`size`, not `totalSize`), `sxp-books` recording every event in the probe's leagues | Key (no funds) | 24 h of SX books on tape |
 | M2 | Mapper rule checks: void rules per league, soccer 90-minute text, overtime, and SX quarter and whole lines (split or push) | M1 | Every admitted pair has a rules hash on both legs |
 | M3 | Strategy A offline: detector over the recorded books; windows per game, duration, G at depth, G after the SX delay | M1–M2 | Window stats by relation |
 | M4 | Strategy A shadow: `SimExecutor` live and in nightly replay; spec parameter sweep; spec acceptance gates | M3 | Spec gates |

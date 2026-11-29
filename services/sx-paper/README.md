@@ -85,17 +85,18 @@ systemd-run --wait --pipe -q -p MemoryMax=1500M -p Nice=19 -p AllowedCPUs=1 -p U
 |---|---|---|---|
 | `sx-paper-probe` | M0 recorder + status page **127.0.0.1:8096** | CPU 1, Nice 10, CPUQuota 90%, 2G | `/opt/sx-paper/data/probe/live-*` |
 | `sx-paper-venues` | Cross-venue feeds + API 127.0.0.1:8099 (`--scan-s 2 --game-scan-s 5`) | CPU 1, Nice 19, CPUQuota 60%, 1.5G | `/opt/sx-paper/data/venues/live-*` |
+| `sx-paper-books` | SX order books (`orderbook_v3_event:*`, read-only key) + status **127.0.0.1:8094**; unit file in `deploy/` | CPU 1, Nice 15, CPUQuota 50%, 800M | `/opt/sx-paper/data/books/live-*` (~1.8 GB/day; pauses below 8 GB free) |
 
 The pages are on loopback only (the host firewall is off):
 
 ```bash
-ssh -i ~/Documents/Markets/VPS/hetzner-ash.pem -N -L 8096:127.0.0.1:8096 root@5.161.209.186
-# then open http://localhost:8096
+ssh -i ~/Documents/Markets/VPS/hetzner-ash.pem -N -L 8096:127.0.0.1:8096 -L 8094:127.0.0.1:8094 root@5.161.209.186
+# then open http://localhost:8096 (probe) and http://localhost:8094 (SX books)
 ```
 
 Redeploy: rsync `services/sx-paper/` to `/opt/sx-paper/src/`, then
 `/opt/sx-paper/venv/bin/pip install -q /opt/sx-paper/src` and restart the unit you changed.
-Current M0 window: **2026-11-29 16:36:15Z → 2026-12-06 16:36Z** (`live-20261129T1636Z`, build `06daab13`).
+Current M0 window: see PLAN.md §2.3a item 5 (window 6).
 **Restarting `sx-paper-probe` during the 7-day M0 window restarts the window**
 (pre-registration). `sx-paper-venues` can be restarted freely. To turn Smarkets on, add
 `SMARKETS_SESSION=...` to `/etc/sx-paper.env` and restart `sx-paper-venues` only.

@@ -8,12 +8,10 @@ Rules from docs.sx.bet (realtime-reliability, book-versioning):
 - Levels are in the MAKER frame: a maker level on outcome one at p is what a taker
   of outcome TWO pays (1 - p). `taker_asks` converts.
 
-Field names in `_levels` ("percentageOdds", "totalSize") are UNVERIFIED until the
-first keyed snapshot; check them against a real response in M1.
-
-Connection (TODO M1, needs SX_API_KEY): Centrifugo client at
-wss://realtime.sx.bet/connection/websocket with a token from
-GET /user/realtime-token-v3/api-key (x-sx-api-key header, 30 req/min).
+Level fields verified on a keyed snapshot (2026-11-29): "percentageOdds" (1e20 = 100%,
+maker frame), "size" (USDC base units, 6 dp, what the makers at that level risk) and
+"newestOrderCreatedAtMs". The docs' book "version" is a zero-padded string, compared as a
+plain string. The realtime client is `sx_paper.books.recorder` (sxp-books).
 """
 
 from __future__ import annotations
@@ -64,13 +62,11 @@ def _levels(rows) -> dict[float, float]:
     out: dict[float, float] = {}
     for r in rows:
         p = sx_prob(r["percentageOdds"]) if isinstance(r, dict) else sx_prob(r[0])
-        m = sx_usdc(r["totalSize"] if isinstance(r, dict) else r[1])
+        m = sx_usdc(r.get("size", r.get("totalSize", 0)) if isinstance(r, dict) else r[1])
         out[p] = out.get(p, 0.0) + m
     return out
 
 
 def _newer(a: str, b: str) -> bool:
-    """Versions compare as integers when numeric, else lexically (docs: 'strictly greater')."""
-    if a.isdigit() and b.isdigit():
-        return int(a) > int(b)
+    """docs.sx.bet book-versioning: apply only if incoming > current, as plain strings."""
     return a > b
