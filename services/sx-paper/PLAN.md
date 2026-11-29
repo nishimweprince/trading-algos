@@ -125,8 +125,10 @@ neither was chosen to rescue a result.
    - pruning of mapping rows over 24 h past the catalog window
    - a report that keeps only the book rows around each scored instant; it is
      byte-identical to the old report on window 1 (277/277 bets)
-5. **Windows 5+ log.** Window 5 started at the time recorded in the README's deploy
-   table and in the status page's `started` field (written below on deploy).
+5. **Window 5** started **2026-11-29 16:36:15Z** on build `06daab13`
+   (`live-20261129T1636Z`). It is frozen until **2026-12-06 16:36Z**, and is scored with
+   `sxp-probe-report` and the six conditions above. Fees recorded at start: maker 0,
+   taker 0.01.
 
 ### 2.4 Window-4 pilot (16.6 h, 2026-11-28 23:18Z to 2026-11-29 15:53Z; not counted)
 
