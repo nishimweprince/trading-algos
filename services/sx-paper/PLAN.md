@@ -125,10 +125,15 @@ neither was chosen to rescue a result.
    - pruning of mapping rows over 24 h past the catalog window
    - a report that keeps only the book rows around each scored instant; it is
      byte-identical to the old report on window 1 (277/277 bets)
-5. **Window 5** started **2026-11-29 16:36:15Z** on build `06daab13`
-   (`live-20261129T1636Z`). It is frozen until **2026-12-06 16:36Z**, and is scored with
-   `sxp-probe-report` and the six conditions above. Fees recorded at start: maker 0,
-   taker 0.01.
+5. **Window log after the amendments.**
+   - Window 5 ran from 2026-11-29 16:36:15Z on build `06daab13` (`live-20261129T1636Z`).
+     It was restarted after 19 minutes: its Python heap was flat, but glibc held freed
+     memory and RSS rose 3.5 MB/min (one `malloc_trim` took it from 225 to 109 MB). The
+     30 s GC tick now also trims. The restart also deployed `sxp-books`, a separate unit.
+   - **Window 6 (current)** started **2026-11-29 16:55:48Z** on build `2c6faa54`
+     (`live-20261129T1655Z`). It is frozen until **2026-12-06 16:55Z** and is scored with
+     `sxp-probe-report` and the six conditions above. Fees recorded at start: maker 0,
+     taker 0.01. The scoring code is unchanged since `e8f6fec9`.
 
 ### 2.4 Window-4 pilot (16.6 h, 2026-11-28 23:18Z to 2026-11-29 15:53Z; not counted)
 
