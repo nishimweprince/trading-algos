@@ -1,9 +1,12 @@
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
 #include "check.hpp"
 #include "cmb/exec/executor.hpp"
+#include "cmb/io/journal.hpp"
 #include "cmb/io/replay.hpp"
+#include "cmb/io/catalog_store.hpp"
 
 using namespace cmb;
 using cmb::test::require;
@@ -75,4 +78,30 @@ CMB_TEST(config_env_file) {
   require_eq(ex.integer("CMB_STATUS_PORT", 0), 8096LL, "example status port");
   exec::Modes modes;
   require(exec::load_modes(ex, modes, error), "example modes all paper: " + error);
+}
+
+CMB_TEST(journal_untimed_records_lead_the_first_day_file) {
+  // A build's catalog_block records carry t 0. They must not open a 1970 file, and they must lead
+  // the first day's file so a daily journal reads in the same order as a single-file replay.
+  namespace fs = std::filesystem;
+  const std::string dir = fs::temp_directory_path().string() + "/cmb-journal-untimed";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  {
+    io::Journal j;
+    std::string error;
+    require(j.open_daily(dir, "cmb-P", error), error);
+    j.write(io::Record(0, "catalog_block").str("id", "b1"), 0);
+    j.write(io::Record(0, "catalog_block").str("id", "b2"), 0);
+    j.write(io::Record(1795896000LL * 1000000000LL, "window_act").str("id", "w1"), 1795896000LL * 1000000000LL);  // 2026-11-28 20:00 UTC
+    j.write(io::Record(0, "catalog_block").str("id", "b3"), 0);                            // a rebuild: same file
+  }
+  std::vector<std::string> files;
+  for (const auto& e : fs::directory_iterator(dir)) files.push_back(e.path().filename().string());
+  require_eq(files.size(), std::size_t{1}, "one file");
+  require_eq(files[0], std::string("cmb-P-20261128.jsonl"), "the first event's day, not 1970");
+  std::string s;
+  io::read_file(dir + "/" + files[0], s);
+  const auto b1 = s.find("b1"), b2 = s.find("b2"), w1 = s.find("w1"), b3 = s.find("b3");
+  require(b1 < b2 && b2 < w1 && w1 < b3 && b3 != std::string::npos, "held records lead, in order");
 }
