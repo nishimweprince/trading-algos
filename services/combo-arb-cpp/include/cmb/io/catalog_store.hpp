@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <map>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,20 @@ bool load_catalog(const std::string& path, std::vector<model::Contract>& out, st
 std::string catalog_report(const std::vector<model::Contract>& contracts);
 
 bool write_file_atomic(const std::string& path, const std::string& content, std::string& error);
+
+// Catalog snapshots (snap-<unix>-<stem>.jsonl, one per build, PLAN §6.2) let a recording replay on
+// the exact catalog it ran on. They were never deleted: on Hetzner each 15-min catalog refresh left
+// a 437 MB copy (42 GB a day). Keeps the snapshots in `in_use`, those any recording still present
+// needs (ring or keep/: the newest one built before the recording's hour began, plus any built
+// during it), and removes the rest. Then, if the survivors pass max_bytes, it removes the oldest
+// ones only the ring needs (the ring's oldest hours stop replaying exactly; keep/ always does).
+// Hard-linked snapshots that still share the current file cost nothing and are not counted.
+struct SnapPrune {
+  std::size_t removed = 0;
+  std::uint64_t freed = 0;
+};
+SnapPrune prune_snapshots(const std::string& catalog_dir, const std::string& record_dir, const std::string& keep_dir,
+                          const std::vector<std::string>& in_use, std::uint64_t max_bytes);
 bool read_file(const std::string& path, std::string& out);
 // Calls `fn` per line of a plain or .gz file; stops (false) when fn does.
 bool for_each_line(const std::string& path, const std::function<bool(const std::string&)>& fn, std::string& error);

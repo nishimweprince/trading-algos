@@ -14,6 +14,8 @@ ExecStart=/bin/sh -c 'exec /opt/cmb/bin/cmb_catalog --venue %i --incremental --e
 ExecStopPost=-/opt/cmb/bin/cmb-alert.sh
 Nice=15
 IOSchedulingClass=idle
+# Killed first under host memory pressure (Contabo runs ic-m8 with real money).
+OOMScoreAdjust=900
 CPUQuota=50%
 TimeoutStartSec=30min
 NoNewPrivileges=yes

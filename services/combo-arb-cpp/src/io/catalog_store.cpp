@@ -9,8 +9,13 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <map>
+#include <limits>
 #include <fstream>
 #include <sstream>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
 
 #include "cmb/common/json.hpp"
 #include "cmb/io/journal.hpp"
@@ -91,12 +96,134 @@ std::string page_line(const std::string& venue, std::string body, const std::map
   }
   return "{\"type\":\"kalshi_events\",\"fee_mults\":" + m + "},\"data\":" + body + "}\n";
 }
+
+// JSON spans, for copying market objects byte for byte (json::Value::raw() covers scalars only).
+// Returns the index just past the value starting at i (whitespace before it skipped).
+std::size_t skip_ws(std::string_view s, std::size_t i) {
+  while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
+  return i;
+}
+std::size_t skip_value(std::string_view s, std::size_t i) {
+  i = skip_ws(s, i);
+  if (i >= s.size()) return i;
+  if (s[i] == '"') {
+    for (++i; i < s.size(); ++i) {
+      if (s[i] == '\\') ++i;
+      else if (s[i] == '"') return i + 1;
+    }
+    return i;
+  }
+  if (s[i] == '{' || s[i] == '[') {
+    int depth = 0;
+    for (; i < s.size(); ++i) {
+      const char ch = s[i];
+      if (ch == '"') {
+        i = skip_value(s, i) - 1;
+      } else if (ch == '{' || ch == '[') {
+        ++depth;
+      } else if (ch == '}' || ch == ']') {
+        if (--depth == 0) return i + 1;
+      }
+    }
+    return i;
+  }
+  while (i < s.size() && s[i] != ',' && s[i] != ']' && s[i] != '}') ++i;  // number, true, false, null
+  return i;
+}
+// The elements of the array `v`, as spans of `v`.
+std::vector<std::string_view> array_elements(std::string_view v) {
+  std::vector<std::string_view> out;
+  std::size_t i = skip_ws(v, 0);
+  if (i >= v.size() || v[i] != '[') return out;
+  i = skip_ws(v, i + 1);
+  while (i < v.size() && v[i] != ']') {
+    const std::size_t e = skip_value(v, i);
+    out.push_back(v.substr(i, e - i));
+    i = skip_ws(v, e);
+    if (i < v.size() && v[i] == ',') i = skip_ws(v, i + 1);
+  }
+  return out;
+}
+// The value of member `key` in the object `v`, or empty.
+std::string_view member(std::string_view v, std::string_view key) {
+  std::size_t i = skip_ws(v, 0);
+  if (i >= v.size() || v[i] != '{') return {};
+  i = skip_ws(v, i + 1);
+  while (i < v.size() && v[i] == '"') {
+    const std::size_t k_end = skip_value(v, i);
+    const std::string_view k = v.substr(i + 1, k_end - i - 2);
+    i = skip_ws(v, k_end);
+    if (i >= v.size() || v[i] != ':') return {};
+    const std::size_t vs = skip_ws(v, i + 1), ve = skip_value(v, vs);
+    if (k == key) return v.substr(vs, ve - vs);
+    i = skip_ws(v, ve);
+    if (i < v.size() && v[i] == ',') i = skip_ws(v, i + 1);
+  }
+  return {};
+}
+// A Gamma page: an array, {"markets":[…],…} or {"data":[…]} (as parse_gamma_page reads it).
+std::vector<std::string_view> gamma_markets(std::string_view page) {
+  const std::size_t i = skip_ws(page, 0);
+  if (i < page.size() && page[i] == '[') return array_elements(page.substr(i));
+  if (const auto m = member(page, "markets"); !m.empty() && m.front() == '[') return array_elements(m);
+  return array_elements(member(page, "data"));
+}
+
+// Polymarket incremental pulls return every market updated since the last pull, which is most
+// of the active set (~60k of ~145k), so appending their pages grew the file ~40% per pull until
+// the next full pull (1.07 GB to 2.5 GB in 40 min on 2026-11-29, OOM in the app's rebuild).
+// Merge instead: one entry per Gamma market id, the newest wins, in first-seen order, written
+// back as pages of 500. The loader's dedupe_latest still runs; this keeps the file the size of
+// the live catalog. The old file is read line by line, never whole.
+std::string compact_gamma(const std::string& path, const std::vector<std::string>& pages) {
+  std::vector<std::string> markets;
+  std::unordered_map<std::string, std::size_t> slot;
+  std::size_t anon = 0;
+  auto take = [&](std::string_view page) {
+    for (const auto m : gamma_markets(page)) {
+      json::Document doc;
+      const bool ok = doc.parse(m);
+      std::string key = ok && !doc.root()["id"].is_null() ? std::string(doc.root()["id"].raw()) : "";
+      if (key.empty()) key = "#" + std::to_string(anon++);
+      std::string raw(m);
+      for (auto& ch : raw)
+        if (ch == '\n' || ch == '\r') ch = ' ';  // only whitespace outside strings: JSON escapes them inside
+      if (const auto it = slot.find(key); it != slot.end()) {
+        markets[it->second] = std::move(raw);
+      } else {
+        slot.emplace(std::move(key), markets.size());
+        markets.push_back(std::move(raw));
+      }
+    }
+  };
+  if (std::ifstream in(path); in) {
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.empty() || member(line, "type") != "\"gamma\"") continue;
+      take(member(line, "data"));
+    }
+  }
+  for (const auto& body : pages) take(body);
+  std::string out;
+  constexpr std::size_t kPage = 500;
+  for (std::size_t i = 0; i < markets.size(); i += kPage) {
+    out += "{\"type\":\"gamma\",\"data\":[";
+    for (std::size_t j = i; j < std::min(markets.size(), i + kPage); ++j) {
+      if (j > i) out += ',';
+      out += markets[j];
+    }
+    out += "]}\n";
+  }
+  return out;
+}
+
 }  // namespace
 
 bool write_catalog(const std::string& dir, const std::string& venue, const venue::PullResult& pull, bool append,
                    std::string& error) {
   std::filesystem::create_directories(dir);
   const std::string path = dir + "/current-" + venue + ".jsonl";
+  if (append && venue == "poly") return write_file_atomic(path, compact_gamma(path, pull.pages), error);
   std::string content;
   if (append) read_file(path, content);  // missing on the first run: a full set of pages then
   // Kalshi pages carry the whole fee map; keep it small by sending only series seen.
@@ -195,6 +322,104 @@ std::string catalog_report(const std::vector<model::Contract>& cs) {
   return "{\"contracts\":" + obj(by_venue) + ",\"groups\":" + std::to_string(sizes.size()) +
          ",\"group_median\":" + std::to_string(sizes.empty() ? 0 : sizes[sizes.size() / 2]) +
          ",\"sports\":" + obj(sports) + ",\"holds\":" + obj(holds) + ",\"fees\":" + obj(fee_types) + "}";
+}
+
+namespace {
+// rec-<venues>-YYYYMMDD-HH.jsonl.gz → that hour's start (UTC), or -1.
+std::int64_t recording_hour(const std::string& name) {
+  const auto end = name.find(".jsonl");
+  if (end == std::string::npos || end < 11) return -1;
+  const std::string s = name.substr(end - 11, 11);  // YYYYMMDD-HH
+  if (s[8] != '-') return -1;
+  std::tm tm{};
+  try {
+    tm.tm_year = std::stoi(s.substr(0, 4)) - 1900;
+    tm.tm_mon = std::stoi(s.substr(4, 2)) - 1;
+    tm.tm_mday = std::stoi(s.substr(6, 2));
+    tm.tm_hour = std::stoi(s.substr(9, 2));
+  } catch (...) {
+    return -1;
+  }
+  return static_cast<std::int64_t>(timegm(&tm));
+}
+}  // namespace
+
+SnapPrune prune_snapshots(const std::string& catalog_dir, const std::string& record_dir, const std::string& keep_dir,
+                          const std::vector<std::string>& in_use, std::uint64_t max_bytes) {
+  namespace fs = std::filesystem;
+  struct Snap {
+    fs::path path;
+    std::int64_t stamp = 0;
+    std::string stem;
+    std::uint64_t bytes = 0;  // 0 while it shares its inode with another name (the current file)
+    bool keep = false, ring = false;
+  };
+  std::vector<Snap> snaps;
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(catalog_dir, ec)) {
+    const std::string n = e.path().filename().string();
+    if (!e.is_regular_file() || n.rfind("snap-", 0) != 0 || n.size() < 12) continue;
+    const auto dash = n.find('-', 5);
+    if (dash == std::string::npos) continue;
+    Snap s;
+    s.path = e.path();
+    try {
+      s.stamp = std::stoll(n.substr(5, dash - 5));
+    } catch (...) {
+      continue;
+    }
+    s.stem = n.substr(dash + 1);
+    struct stat st {};
+    if (::stat(s.path.c_str(), &st) != 0) continue;
+    s.bytes = st.st_nlink > 1 ? 0 : static_cast<std::uint64_t>(st.st_size);
+    for (const auto& u : in_use) s.keep = s.keep || fs::path(u).filename() == s.path.filename();
+    snaps.push_back(std::move(s));
+  }
+  std::sort(snaps.begin(), snaps.end(), [](const Snap& a, const Snap& b) { return a.stamp < b.stamp; });
+  // Marks what the hours [from, to) need: per stem, the newest built before `from`, and all within.
+  auto need = [&](std::int64_t from, std::int64_t to, bool Snap::*flag) {
+    std::map<std::string, std::size_t> before;
+    for (std::size_t i = 0; i < snaps.size(); ++i) {
+      if (snaps[i].stamp < from) before[snaps[i].stem] = i;
+      else if (snaps[i].stamp < to) snaps[i].*flag = true;
+    }
+    for (const auto& [stem, i] : before) snaps[i].*flag = true;
+  };
+  std::int64_t oldest_ring = -1;
+  for (const auto& e : fs::directory_iterator(record_dir, ec)) {
+    if (!e.is_regular_file()) continue;
+    const std::int64_t h = recording_hour(e.path().filename().string());
+    if (h >= 0 && (oldest_ring < 0 || h < oldest_ring)) oldest_ring = h;
+  }
+  if (oldest_ring >= 0) need(oldest_ring, std::numeric_limits<std::int64_t>::max(), &Snap::ring);
+  for (const auto& e : fs::directory_iterator(keep_dir, ec)) {
+    const std::int64_t h = e.is_regular_file() ? recording_hour(e.path().filename().string()) : -1;
+    if (h >= 0) need(h, h + 3600, &Snap::keep);
+  }
+  SnapPrune out;
+  std::uint64_t total = 0;
+  std::vector<Snap*> ring_only;
+  for (auto& s : snaps) {
+    if (!s.keep && !s.ring) {
+      if (fs::remove(s.path, ec)) {
+        ++out.removed;
+        out.freed += s.bytes;
+      }
+      continue;
+    }
+    total += s.bytes;
+    if (!s.keep) ring_only.push_back(&s);
+  }
+  for (Snap* s : ring_only) {  // oldest first
+    if (total <= max_bytes) break;
+    if (s->bytes == 0) continue;
+    if (fs::remove(s->path, ec)) {
+      ++out.removed;
+      out.freed += s->bytes;
+      total -= s->bytes;
+    }
+  }
+  return out;
 }
 
 }  // namespace cmb::io

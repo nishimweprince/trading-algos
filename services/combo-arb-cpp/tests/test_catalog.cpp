@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <fstream>
 
 #include "check.hpp"
 #include "fake_http.hpp"
@@ -122,4 +123,56 @@ CMB_TEST(catalog_store_full_incremental_raw) {
   require(std::filesystem::exists(dir + "/raw/20261128/poly-120000-0.json.gz"), "gzip raw page");
   const std::string rep = io::catalog_report(cs);
   require(rep.find("\"totals\":3") != std::string::npos && rep.find("\"1s\":3") != std::string::npos, rep);
+}
+
+CMB_TEST(catalog_store_incremental_does_not_grow) {
+  // 2026-11-29: each incremental Polymarket pull appended its pages, so the file grew ~40% per
+  // pull. Repeated incrementals of the same markets must leave it the same size.
+  const std::string dir = tmp("cmb-catalog-grow");
+  venue::PullResult full;
+  full.ok = true;
+  full.pages = {fx("gamma_keyset_p1.json"), fx("gamma_keyset_p2.json")};
+  std::string error;
+  require(io::write_catalog(dir, "poly", full, false, error), error);
+  venue::PullResult inc;
+  inc.ok = true;
+  inc.pages = {fx("gamma_keyset_p1.json"), fx("gamma_keyset_p2.json")};
+  require(io::write_catalog(dir, "poly", inc, true, error), error);
+  const auto once = std::filesystem::file_size(dir + "/current-poly.jsonl");
+  for (int i = 0; i < 5; ++i) require(io::write_catalog(dir, "poly", inc, true, error), error);
+  require_eq(std::filesystem::file_size(dir + "/current-poly.jsonl"), once, "compacted, not appended");
+  std::vector<model::Contract> cs;
+  require(io::load_catalog(dir + "/current-poly.jsonl", cs, error), error);
+  require_eq(cs.size(), std::size_t{5}, "same contracts");
+}
+
+CMB_TEST(prune_snapshots_keeps_what_recordings_need) {
+  namespace fs = std::filesystem;
+  const std::string base = tmp("cmb-snap-prune");
+  const std::string cat = base + "/catalog", rec = base + "/rec", keep = rec + "/keep";
+  fs::create_directories(cat);
+  fs::create_directories(keep);
+  auto put = [](const std::string& p, std::size_t n) { std::ofstream(p) << std::string(n, 'x'); };
+  // 2026-11-28 20:00 UTC = 1795896000. Snapshots at 19:50, 20:30, 21:10, 22:10, 23:10.
+  const std::int64_t h20 = 1795896000;
+  const std::vector<std::int64_t> at = {h20 - 600, h20 + 1800, h20 + 4200, h20 + 7800, h20 + 11400};
+  for (const auto t : at) put(cat + "/snap-" + std::to_string(t) + "-current-poly.jsonl", 1000);
+  // A kept recording for 20:00 and a ring starting at 22:00.
+  put(keep + "/rec-P-20261128-20.jsonl.gz", 10);
+  put(rec + "/rec-P-20261128-22.jsonl.gz", 10);
+  put(rec + "/rec-P-20261128-23.jsonl.gz", 10);
+  const std::string current = cat + "/snap-" + std::to_string(at[4]) + "-current-poly.jsonl";
+  auto r = io::prune_snapshots(cat, rec, keep, {current}, std::uint64_t{1} << 30);
+  // 19:50 and 20:30 serve the kept 20:00 hour; 21:10 was in use when the ring's 22:00 began;
+  // 22:10 and 23:10 fall inside the ring. Nothing to remove.
+  require_eq(r.removed, std::size_t{0}, "all needed");
+  fs::remove(keep + "/rec-P-20261128-20.jsonl.gz");
+  r = io::prune_snapshots(cat, rec, keep, {current}, std::uint64_t{1} << 30);
+  require_eq(r.removed, std::size_t{2}, "the kept hour's two go with it");
+  require(!fs::exists(cat + "/snap-" + std::to_string(at[0]) + "-current-poly.jsonl"), "19:50 gone");
+  require(fs::exists(cat + "/snap-" + std::to_string(at[2]) + "-current-poly.jsonl"), "21:10 stays (in use at 22:00)");
+  // The size cap: 1.5 KB leaves room for one 1 KB copy, and the current one is never removed.
+  r = io::prune_snapshots(cat, rec, keep, {current}, 1500);
+  require_eq(r.removed, std::size_t{2}, "oldest ring-only first, down to the cap");
+  require(fs::exists(current), "the current one stays");
 }

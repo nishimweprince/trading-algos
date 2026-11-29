@@ -79,11 +79,17 @@ class LiveApp final {
   void housekeeping();
   void check_clock();
   void check_cpu();
+  void prune_snapshots();
 
   Config cfg_;
   std::string venues_, layers_, state_dir_, catalog_dir_;
+  std::vector<std::string> snaps_in_use_;  // installed build, plus any being built
   Loop loop_;
+  // Feed connects only: a reconnect must never wait behind a catalog rebuild (2026-11-29,
+  // every dropped feed stayed down for the length of a rebuild).
   Connector connector_;
+  // Catalog rebuilds and the new-listing pull: slow, memory-heavy work.
+  Connector builder_;
   io::Journal journal_;
   io::Recorder recorder_;
   io::StatusServer status_;
