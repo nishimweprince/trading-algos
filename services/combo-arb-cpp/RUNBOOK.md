@@ -152,6 +152,30 @@ Contabo also runs ic-m8 with real money, so cmb-poly lives inside a fixed slice:
   with the socket backlog), stop it: `systemctl disable --now cmb-poly`. The
   fix is a dedicated host (PLAN §12.4), not a bigger slice of Contabo.
 
+## Polymarket trial on Hetzner (2026-11-30)
+
+Contabo could not hold cmb-poly beside ic-m8 (4.2 GB peak at L1, load 7–8 on 6
+cores), so cmb-poly and its timers are disabled there. Before buying a Dublin
+host, cmb-poly runs paper on Hetzner ASH for 7 days at `P`, `L1,L2`. Reads work
+from the US (geoblock only stops trading). Books arrive later than from Dublin,
+which makes results slightly pessimistic; `CMB_LNET_P_US` stays at the Dublin
+value.
+
+- **Install:** `deploy/hetzner-poly/install.sh` (as root, on the host). It writes
+  `/etc/cmb-poly.env` once from the example plus `env.overrides` (status
+  `:8093`, since sx-paper holds 8096; record cap 8 GB; snapshot cap 4 GB; link
+  to cmb-kalshi on 10.66.0.2), and installs the drop-ins.
+- **Memory:** `cmb-poly.slice` caps the app and its catalog pulls together at
+  4.5 GB (app 4 GB), so pk-pmus, sx-paper and cmb-kalshi keep theirs.
+- **Timers:** Polymarket pulls run at `01/3:37` (full) and `*:9/15`
+  (incremental), apart from Kalshi's.
+- **Build:** `nice -n 19` with `-j1`. deploy.sh's `-j$(nproc)` would take both
+  cores from pk-pmus.
+- **Decision rule (fixed before the run):** buy the Dublin host only if a layer
+  shows a positive `delayed` P&L over at least ~30 settled portfolios. Otherwise
+  stop the Polymarket leg.
+- **Stop:** `systemctl disable --now cmb-poly cmb-catalog-full@poly.timer cmb-catalog-incr@poly.timer`.
+
 ## Known limits (2026-11-28)
 
 - **L4 soccer finds nothing by construction.** Kalshi settles cancelled or
