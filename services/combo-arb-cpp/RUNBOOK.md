@@ -161,6 +161,7 @@ from the US (geoblock only stops trading). Books arrive later than from Dublin,
 which makes results slightly pessimistic; `CMB_LNET_P_US` stays at the Dublin
 value.
 
+- **Monitor:** the Contabo page reads cmb-poly through the relay's `/poly/status`.
 - **Install:** `deploy/hetzner-poly/install.sh` (as root, on the host). It writes
   `/etc/cmb-poly.env` once from the example plus `env.overrides` (status
   `:8093`, since sx-paper holds 8096; record cap 8 GB; snapshot cap 4 GB; link
@@ -171,13 +172,17 @@ value.
   the app passed 3.7 GB in 3 min and was OOM-killed inside the slice; a
   catalog pull takes another 2.6–3.2 GB. At `L1` (3,437 blocks, 25.6k tokens)
   it holds 1.2 GB. L2 on Polymarket needs a host with ~8 GB for cmb-poly alone.
-- **Book integrity (11-30):** only ~41% of venue best quotes agree live (gate
-  ≥ 97%). In the recording 87% agree; the gap is `Book::invalidate()`
-  clearing a book on a mismatch with no resubscribe, so it stays invalid until
-  the venue sends a new `book`. Fix before counting trial days.
+- **Book integrity (fixed 11-30):** live agreement was ~41%. `best_bid_ask`
+  messages arrive just before the `price_change` they describe (0.1% agreed on
+  arrival), and each mismatch emptied the book until the venue's next `book`.
+  The parser now ignores `best_bid_ask` (the `price_change` best fields agree
+  99.6%), checks on an invalid book count as `book_unchecked`, and the app
+  re-subscribes the token for a fresh snapshot (`resnaps` on the status page).
+- **Memory (11-30):** the in-process new-listing pull (`CMB_POLY_NEW_MARKET_PULL=false`
+  here), `MemoryHigh` throttling (it stalled the loop 20 min) and the 15-min
+  incremental pull (3.2 GB peak) are all off; full pulls every 3 h only.
 - **Recording volume:** ~2 GB/h gzipped at L1, so the 8 GB cap holds ~4 h.
-- **Timers:** Polymarket pulls run at `01/3:37` (full) and `*:9/15`
-  (incremental), apart from Kalshi's.
+- **Timers:** the Polymarket full pull runs at `01/3:37`, apart from Kalshi's.
 - **Build:** `nice -n 19` with `-j1`. deploy.sh's `-j$(nproc)` would take both
   cores from pk-pmus.
 - **Decision rule (fixed before the run):** buy the Dublin host only if a layer
