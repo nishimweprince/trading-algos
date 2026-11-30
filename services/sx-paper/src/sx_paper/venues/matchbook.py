@@ -3,6 +3,9 @@ owner's choice (2026-11-29): logged-in GETs cost GBP 100 per 1M. Fair-use limit 
 is 700 req/min per account or IP; we stay far below it (see poll cadence).
 
 GET /edge/rest/events?sport-ids=..&include-prices=true&price-depth=1&minimum-liquidity=0
+&exchange-type=back-lay. Without exchange-type the API may answer in "binary" mode
+(sides "win"/"lose"), which this parser does not read: every quote came back empty from
+2026-11-29 to 2026-11-30 until the parameter was added.
 Prices per runner: side "back" = odds you can back at (buy the runner at 1/odds; shares =
 available-amount * odds); side "lay" = odds you can lay at, i.e. buy NOT-runner at
 1 - 1/odds (shares = available-amount * odds).
@@ -177,6 +180,7 @@ class Matchbook:
         out, off = [], 0
         base = {
             "include-prices": "true",
+            "exchange-type": "back-lay",
             "price-depth": 1,
             "minimum-liquidity": 0,
             "per-page": 100,
