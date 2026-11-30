@@ -959,7 +959,10 @@ std::vector<Block> build_l2_kalshi(const std::vector<model::Contract>& contracts
         used.push_back(c);
         ms.push_back(m);
       }
-      if (used.size() >= 2) out.push_back(grid_block(Layer::L2, id, std::move(used), std::move(ms), limits, std::move(notes)));
+      // Winner markets alone are the L1 basket already.
+      const bool beyond_l1 = std::any_of(ms.begin(), ms.end(), [](const SportsMarket& m) { return m.kind != Kind::win; });
+      if (used.size() >= 2 && beyond_l1)
+        out.push_back(grid_block(Layer::L2, id, std::move(used), std::move(ms), limits, std::move(notes)));
       continue;
     }
     std::vector<const model::Contract*> used;
@@ -1013,7 +1016,9 @@ std::vector<Block> build_l2_kalshi(const std::vector<model::Contract>& contracts
       used.push_back(c);
       ms.push_back(m);
     }
-    if (used.size() >= 2) out.push_back(margin_total_block(id, std::move(used), std::move(ms), g.cls, limits, std::move(notes)));
+    const bool beyond_l1 = std::any_of(ms.begin(), ms.end(), [](const MtMarket& m) { return m.k != MtMarket::K::win; });
+    if (used.size() >= 2 && beyond_l1)
+      out.push_back(margin_total_block(id, std::move(used), std::move(ms), g.cls, limits, std::move(notes)));
   }
   return out;
 }
