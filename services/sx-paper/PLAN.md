@@ -10,7 +10,8 @@ kept in separate ledgers:
   after the fill. It is therefore a separate study with its own pre-registered gate (M0,
   M5) and never counts toward A's P&L.
 
-Nothing in this package signs or sends an order. Status: 2026-11-28. Probe built; history
+Only `sx_paper.live` (§2.7, `sxp-live`) signs or sends orders; everything else is
+read-only. Status: 2026-11-30, live trader built (§2.7). 2026-11-28: Probe built; history
 screen run; live recorder validated on a 45-minute sample. Scanner core (guarantee,
 detector, executor) built and tested offline.
 
@@ -130,10 +131,45 @@ neither was chosen to rescue a result.
      It was restarted after 19 minutes: its Python heap was flat, but glibc held freed
      memory and RSS rose 3.5 MB/min (one `malloc_trim` took it from 225 to 109 MB). The
      30 s GC tick now also trims. The restart also deployed `sxp-books`, a separate unit.
-   - **Window 6 (current)** started **2026-11-29 16:55:48Z** on build `2c6faa54`
-     (`live-20261129T1655Z`). It is frozen until **2026-12-06 16:55Z** and is scored with
-     `sxp-probe-report` and the six conditions above. Fees recorded at start: maker 0,
-     taker 0.01. The scoring code is unchanged since `e8f6fec9`.
+   - **Window 6** started **2026-11-29 16:55:48Z** on build `2c6faa54`
+     (`live-20261129T1655Z`). Fees recorded at start: maker 0, taker 0.01. It was closed
+     early at 2026-11-30 13:22:33Z by the §2.3b redeploy and is a pilot (§2.5), not a gate run.
+
+### 2.3b AMENDMENT: θ = 1¢ (fixed 2026-11-30, owner's decision, before window 7 started)
+
+**This replaces θ 0.5¢ in §2.3.** Everything else in §2.3 and §2.3a stands. That covers
+react 250 ms, capture 25%, the fee rule, continuity, and all six PASS conditions: at least
+300 quote-up fills, at least 50 events, mean ≥ +0.50¢/sh, t ≥ 2, event-clustered t ≥ 2,
+and share-weighted mean > 0.
+
+- **Why.** A thin edge at quote time is mostly a stale quote. The big losses are
+  Polymarket jumps between the cancel point (T − 250 ms) and the hedge, for example an NFL
+  fill whose ask went 0.44 → 0.87 (−41.7¢). Raising θ to 1¢ improved both recorded
+  windows (table below, mismatched game excluded). It also roughly halves the losing
+  fills and removes the −40¢ tail.
+- **Chosen after seeing data.** θ 1¢ was picked after scoring the window-4 pilot and
+  the first 20.4 h of window 6. Neither may count toward the 1¢ gate. The 1¢ gate runs
+  only on **window 7**, which starts at the redeploy, with the same 7-day continuity rule.
+- **Secondary (reported, not gating):** the same window scored at θ 0.5¢.
+- **Rejected in the same exploratory pass:** pausing quotes for N s after a Polymarket
+  move of x¢ (N 2/5/10 s, x 1–5¢). Every variant lowered mean and t, because the
+  worst losers had a flat Polymarket before the cancel point, and takers come when
+  prices move. Raising θ for NFL only looked better in window 6, but that rests on one
+  fill, and the pilot had no NFL to check it against. It was not adopted.
+- **Code change:** only the default θ, now 0.01, in `Params`, `sxp-probe-live` and
+  `sxp-probe-report`. The scoring formula is unchanged.
+
+| Window (exploratory) | θ | Quote-up | Events | Mean ¢/sh | t | Event t | Losing fills | Worst |
+|---|---|---|---|---|---|---|---|---|
+| Window 4 pilot (16.6 h) | 0.5¢ | 282 | 82 | +0.89 | 3.95 | 4.9 | 42 | −43.4¢ |
+| Window 4 pilot (16.6 h) | **1¢** | 174 | 67 | **+1.36** | **5.36** | 3.8 | 22 | −14.8¢ |
+| Window 6, first 20.4 h | 0.5¢ | 202 | 59 | +1.27 | 4.42 | 2.6 | 22 | −41.7¢ |
+| Window 6, first 20.4 h | **1¢** | 128 | 47 | **+1.95** | **6.70** | 5.7 | 9 | −8.6¢ |
+
+Window log for the 1¢ gate:
+- **Window 7 (current)** started **2026-11-30 13:22:33Z** on build `5b43b596`
+  (`live-20261130T1322Z`). It is frozen until **2026-12-07 13:22Z** and is scored with
+  `sxp-probe-report` (default θ 1¢) and the six conditions.
 
 ### 2.4 Window-4 pilot (16.6 h, 2026-11-28 23:18Z to 2026-11-29 15:53Z; not counted)
 
@@ -169,6 +205,88 @@ Known biases of the probe, to report alongside the result:
 - **Settlement.** SX voids (`NO_CONTEST`) refund, while a Polymarket void may resolve
   50/50. Soccer 1X2 is 90-minute play on both venues.
 
+### 2.5 Window-6 pilot (20.4 h, 2026-11-29 16:55Z to 2026-11-30 13:22Z; not counted)
+
+Scored at its pre-registered θ 0.5¢, with the mismatched game (`L21064873`, a name-match bug)
+excluded: 202 quote-up fills, 59 events, mean +1.27¢ (median +1.03¢), t 4.42, event-clustered t
+2.61, and share-weighted mean +1.61¢. In-play gave 189 fills at +1.33¢. No mapped league plays
+04:20–14:20 UTC, so the window held about 13 h of games.
+
+### 2.6 Strategy C: pregame maker, unhedged (PRE-REGISTERED 2026-11-30, owner's request)
+
+**Why.** Window 7's first 3.3 h held only pregame European soccer: 0 of 561 fills were
+quote-up for B. SX takers paid about the Polymarket ask (t − ask median −0.14¢), and the
+Polymarket taker fee (~1.1¢) made every hedge lose. Yet the 30 s markout was −0.3¢: the SX
+price sat a little above Polymarket's mid, and the price did not move toward the taker. In
+pregame the maker's spread is real but smaller than the hedge fee. C keeps the spread and
+skips the hedge.
+
+**Rule** (`sxp-pregame`, `probe/pregame.py`). For every pregame SX taker fill on a mapped
+market (an SX maker sold outcome X at t; fill time = `betTime`, pregame delay 0):
+- fair = Polymarket mid of X at T − 250 ms (book ≤ 600 s old, as in the probe)
+- **quote up** only if Polymarket has both sides, spread ≤ 2¢, and 0.5¢ ≤ t − fair ≤ 5¢.
+  A gap over 5¢ means the fair value is not trusted (the name-match bug looks like this),
+  so there is no quote.
+- **outcome = CLV** = t − Polymarket mid of X at game time (spread ≤ 5¢ there, else the fill
+  is unscored). No hedge: the maker holds to settlement, and CLV is its expected P&L if the
+  closing mid is fair. Profit = CLV × shares × 25% capture; capital = (1 − t) × shares × 25%.
+- SX maker fee 0 (as in §2.3a).
+
+**Gate** (same six conditions as B): over quote-up fills with `betTime` from
+**2026-11-30 17:30:00Z** (after deploy; no earlier fill counts) to **2026-12-07 13:22:33Z**
+(window 7's end): at least 300 fills, at least 50 events, mean CLV ≥ +0.50¢/sh, t ≥ 2,
+event-clustered t ≥ 2, share-weighted mean > 0.
+
+**Continuity.** C reads window 7's files (`live-20261130T1322Z`) and never writes to them;
+the probe is not restarted, so B's window 7 is untouched. C rebuilds its ledger from the
+files on every start, so a restart of `sx-paper-pregame` loses nothing. If the probe itself
+restarts, C's window ends with B's.
+
+**Seen before registration.** The rule was written after the 3.3 h markouts above. A dry
+run up to 17:00Z (2 games kicked off, 38 fills at θ 0.5¢) gave CLV −0.61¢ (t −2.3); none of
+it counts and nothing was changed after it.
+
+**Secondary (not gating):** CLV by class, league and time to kick-off; 60 s markout; θ
+0 / 1 / 2¢ and "no rule" over every fill since 13:22Z (exploratory); open capital at risk.
+
+**Known biases.** Polymarket's closing mid is taken as fair; settlement P&L (variance of
+holding) is not measured. Capture is assumed as for B. An unhedged maker carries
+one-sided exposure per game: the page shows capital at risk and the largest event.
+
+**On PASS:** pre-register settlement-P&L tracking and inventory limits before any paper
+trading on the SX book. **On FAIL:** drop C.
+
+### 2.7 LIVE without the gates (owner's decision, 2026-11-30)
+
+The owner chose to go live on 2026-11-30 with a small account, before the B (θ 1¢) and C gates
+are scored on 2026-12-07. This is a business decision, not a gate result: the evidence so
+far is the window-4 and window-6 pilots (B in-play +1.36¢ and +1.95¢ at θ 1¢) and C's dry
+run (−0.61¢ CLV on 38 fills). The pre-registered windows keep running untouched, and their
+verdicts are still written here on 2026-12-07.
+
+- **What trades:** B in-play only (hedged on Polymarket at once) and C pregame only (unhedged),
+  in every mapped league. Both run the pre-registered rules unchanged (θ 1¢ for B; θ 0.5¢,
+  spread ≤ 2¢ and gap ≤ 5¢ for C). B adds C's 5¢ gap guard. Both outcomes of a market may be
+  quoted, and the two strategies never quote the same market at the same time.
+- **Caps:** open capital $100 (worst case, resting orders included); $10 per SX order (SX
+  minimum $5); $25 per event; B unhedged $10; C liability $40; daily loss −$20, which kills
+  trading.
+- **Safety:** every order is postOnly GTC, and on a restart every open SX order is cancelled
+  first. The SX heartbeat (15 s, refreshed every 5 s) cancels everything if the process dies.
+  Quoting pauses, and our orders are cancelled, when the account stream, a book feed, the
+  heartbeat or the event loop is unhealthy. The panel's kill persists across restarts.
+- **Mapping (M2-lite):** the live catalog uses the strict matcher. Both teams must match on a
+  non-generic token, and start times must agree within 15 min. This fixes the window-6 mismap
+  (`L21064873`). Quarter and whole lines stay unmapped. The probe keeps the old matcher, so
+  window 7 is unchanged.
+- **Accounting:** live P&L **never counts toward any gate**. It goes in its own ledger
+  (`/var/lib/sx-live/live.sqlite`). Shadow runs use `shadow.sqlite`.
+- **Shadow (M5-lite):** `--mode shadow` runs the same engine with simulated SX orders, filled
+  from the public tape at 25% capture and hedged by walking the live Polymarket asks. It does
+  not model queue position.
+- **Deferred:** M3/M4 (strategy A) run in shadow only, after go-live.
+- **Runbook:** [deploy/DUBLIN.md](deploy/DUBLIN.md).
+
 ## 3. Layout
 
 ```
@@ -185,6 +303,9 @@ src/sx_paper/
   probe/         history screen, live recorder + status page (pk-pmus design), report (M0)
   venues/        sx-paper-venues: Kalshi, Polymarket US, Polymarket, Matchbook, Smarkets,
                  SX tape adapters; cross-venue catalog; window and hedge scoring (VENUES.md)
+  live/          sxp-live (§2.7): SX order signing (EIP-712), cancels, heartbeat, account
+                 stream; Polymarket FAK hedges; B + C engine; caps; ledger; panel :8093;
+                 sxp-live-smoke
 tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ reject, leg break)
 ```
 
@@ -192,14 +313,14 @@ tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ rej
 
 | M | What | Needs | Exit |
 |---|---|---|---|
-| M0 | Probe: 7-day VM recording + report against §2.3 | VM | Gate verdict written here |
+| M0 | Probe: 7-day VM recording + report against §2.3 (θ 1¢ per §2.3b) | VM | Gate verdict written here |
 | M0v | Cross-venue monitor (sx-paper-venues): coverage, windows, hedge quality per venue | Running beside M0 | Window and hedge stats per venue pair after 7 days; decides which venue joins A's executor |
 | M1 | SX account + API key: `fees-v3`, `orderbook_v3` WebSocket, verify `sx_book` field names, record SX books beside the tape. **Built 2026-11-29:** read-only key, fees read (maker 0), fields verified (`size`, not `totalSize`), `sxp-books` recording every event in the probe's leagues | Key (no funds) | 24 h of SX books on tape |
 | M2 | Mapper rule checks: void rules per league, soccer 90-minute text, overtime, and SX quarter and whole lines (split or push) | M1 | Every admitted pair has a rules hash on both legs |
 | M3 | Strategy A offline: detector over the recorded books; windows per game, duration, G at depth, G after the SX delay | M1–M2 | Window stats by relation |
 | M4 | Strategy A shadow: `SimExecutor` live and in nightly replay; spec parameter sweep; spec acceptance gates | M3 | Spec gates |
-| M5 | Strategy B paper on the real SX book: queue position from `orderbook_v3`, our quote's price/time priority, fills from the tape, hedge on recorded Polymarket books | M0 PASS, M1 | Second PREREG (written before M5 starts) |
-| M6 | Live micro, $100 episode cap, NBA first; maker heartbeat (`POST /heartbeat/v3`) armed | Gates; Polymarket from an unblocked host (Dublin) | Spec gates live |
+| M5 | **M5-lite built 2026-11-30:** `sxp-live --mode shadow` (tape fills, no queue model). Full M5: strategy B paper on the real SX book: queue position from `orderbook_v3`, our quote's price/time priority, fills from the tape, hedge on recorded Polymarket books | M0 PASS, M1 | Second PREREG (written before M5 starts) |
+| M6 | Live micro, $100 episode cap; maker heartbeat (`POST /heartbeat/v3`) armed. **Built 2026-11-30 (§2.7), live before the gates by owner's decision:** B + C, every mapped league, $100 / $10 | Polymarket from an unblocked host (Dublin) | Spec gates live |
 
 ## 5. Risks
 
@@ -209,6 +330,11 @@ tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ rej
   Polymarket is on Polygon. Each hedge pair locks collateral on both until settlement.
 - **Polymarket orders are geoblocked from the US and France** (memory: Contabo FR is
   blocked; Ashburn is close-only). The hedge leg must run from an unblocked host.
+- **Keys on a host (§2.7).** The SX and Polymarket signer keys sit in `/etc/sx-live.env`
+  (root, 600) on the Dublin host. Each venue holds only the small trading balance.
+- **Heartbeat and cancel-after-match.** An in-play taker order inside its delay still matches
+  after we cancel (`CANCEL_AFTER_MATCH`). The engine treats such an order as filled and hedges
+  the fill when it arrives.
 - **Tape lag of about 3 s.** Live, the maker learns of a fill from the account channel
   (`account:fills_v3`), not the public tape. The probe uses the tape's server
   timestamps, so the lag does not bias it.

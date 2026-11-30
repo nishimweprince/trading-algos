@@ -114,7 +114,7 @@ def main() -> None:
     )
     ap.add_argument("run_dir", help="a data/probe/live-* directory")
     ap.add_argument("--react-ms", type=float, default=250.0, help="our see->cancel/hedge latency")
-    ap.add_argument("--theta", type=float, default=0.005, help="quote rule: min hedged edge/share")
+    ap.add_argument("--theta", type=float, default=0.01, help="quote rule: min hedged edge/share (§2.3b)")
     ap.add_argument("--sx-maker-fee", type=float, default=0.0, help="SX makerPayoutFee (on profit)")
     ap.add_argument("--sx-taker-fee", type=float, default=0.0, help="SX takerPayoutFee (on profit)")
     ap.add_argument("--capture", type=float, default=0.25, help="share of each fill we get")

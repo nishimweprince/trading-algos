@@ -620,7 +620,7 @@ def main() -> None:
     ap.add_argument("--venues-port", type=int, default=8099, help="sx-paper-venues API (proxied)")
     # Live scoring uses the PRE-REGISTERED parameters (PLAN.md §2.3) unless overridden.
     ap.add_argument("--react-ms", type=float, default=250.0)
-    ap.add_argument("--theta", type=float, default=0.005)
+    ap.add_argument("--theta", type=float, default=0.01)
     ap.add_argument("--sx-maker-fee", type=float, default=0.0)
     ap.add_argument("--capture", type=float, default=0.25)
     asyncio.run(Recorder(ap.parse_args()).run())

@@ -198,3 +198,24 @@ def test_matchbook_first_half_and_suspended_markets_are_dropped():
     assert matchbook.parse_event(e) == []  # 1st-half excluded, full-game suspended at discovery
     q = matchbook.event_quotes(e, now=1.0)
     assert "11:back" not in q and q["12:back"].ask is None
+
+
+def test_matchbook_requests_back_lay_prices():
+    """Without exchange-type=back-lay the API can answer in binary mode (win/lose sides)."""
+    import asyncio
+
+    import httpx
+
+    seen = []
+
+    def handler(req):
+        seen.append(dict(req.url.params))
+        return httpx.Response(200, json={"events": [], "total": 0})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            await matchbook.Matchbook()._events(http, ids="1")
+
+    asyncio.run(go())
+    assert seen and seen[0]["exchange-type"] == "back-lay"
+    assert seen[0]["include-prices"] == "true"

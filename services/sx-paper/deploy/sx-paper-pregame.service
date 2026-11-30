@@ -1,0 +1,22 @@
+[Unit]
+Description=sx-paper strategy C (pregame maker, unhedged; PLAN §2.6): reads the M0 probe run read-only + status 127.0.0.1:8092
+After=network-online.target sx-paper-probe.service
+
+[Service]
+User=sxp
+Group=sxp
+Environment=SXP_BUILD=feat/sx-paper-pregame@BUILD
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/sx-paper
+# Window 7 (live-20261130T1322Z). Counted span is pre-registered in PLAN §2.6.
+ExecStart=/opt/sx-paper/venv-pregame/bin/sxp-pregame /opt/sx-paper/data/probe/live-20261130T1322Z --registered 2026-11-30T17:30:00Z --end 2026-12-07T13:22:33Z --ui-host 127.0.0.1 --ui-port 8092
+Restart=always
+RestartSec=10
+# Lowest priority on the probe's core: the probe's frame lag must not move.
+CPUAffinity=1
+Nice=19
+CPUQuota=30%
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target

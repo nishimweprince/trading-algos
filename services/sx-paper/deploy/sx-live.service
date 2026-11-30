@@ -1,0 +1,24 @@
+[Unit]
+Description=sx-live: SX Bet strategies B (in-play, hedged on Polymarket) + C (pregame) — LIVE MONEY when SXL_MODE=live; panel 127.0.0.1:8093
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sxl
+Group=sxl
+# SX_API_KEY, SX_PRIVATE_KEY, PM_PRIVATE_KEY, PM_FUNDER, PM_SIG_TYPE, SX_LIVE_UI_TOKEN, SXL_MODE (shadow|live)
+EnvironmentFile=/etc/sx-live.env
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/sx-live
+StateDirectory=sx-live
+ExecStart=/opt/sx-live/venv/bin/sxp-live --mode ${SXL_MODE} --state /var/lib/sx-live --host 127.0.0.1 --port 8093
+# SIGTERM -> the trader cancels every SX order before exiting. If it dies instead, SX's
+# heartbeat (15 s) cancels them. A crash restarts it; it cancels all again on start.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=10
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

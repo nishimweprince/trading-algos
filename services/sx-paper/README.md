@@ -1,7 +1,9 @@
 # sx-paper
 
-Paper trading on SX Bet, with Polymarket (international) as the hedge venue.
-Read-only on both venues; nothing here signs or sends an order. See [PLAN.md](PLAN.md).
+Paper trading on SX Bet, with Polymarket (international) as the hedge venue. See
+[PLAN.md](PLAN.md). Everything is read-only on both venues **except `sx_paper.live`**
+(`sxp-live`), which trades strategies B and C with real money from the Dublin host
+([deploy/DUBLIN.md](deploy/DUBLIN.md), PLAN §2.7).
 
 ## Probe (M0): maker or taker?
 
@@ -85,6 +87,7 @@ systemd-run --wait --pipe -q -p MemoryMax=1500M -p Nice=19 -p AllowedCPUs=1 -p U
 |---|---|---|---|
 | `sx-paper-probe` | M0 recorder + status page **127.0.0.1:8096** | CPU 1, Nice 10, CPUQuota 90%, 2G | `/opt/sx-paper/data/probe/live-*` |
 | `sx-paper-venues` | Cross-venue feeds + API 127.0.0.1:8099 (`--scan-s 2 --game-scan-s 5`) | CPU 1, Nice 19, CPUQuota 60%, 1.5G | `/opt/sx-paper/data/venues/live-*` |
+| `sx-paper-pregame` | Strategy C (PLAN §2.6): pregame maker, unhedged, CLV vs Polymarket's closing mid. Reads window 7's probe files read-only; own venv `/opt/sx-paper/venv-pregame` so the probe's install is never touched. **127.0.0.1:8092** serves the probe's page unchanged (proxied from 8096) with a strategy C card on top, `/pregame` (full C page) and `/api/pregame`; point the public tunnel here to see both. Unit in `deploy/` | CPU 1, Nice 19, CPUQuota 30%, 600M | none (rebuilds from the probe run on start) |
 | `sx-paper-books` | SX order books (`orderbook_v3_event:*`, read-only key) + status **127.0.0.1:8094**; unit file in `deploy/` | CPU 1, Nice 15, CPUQuota 50%, 800M | `/opt/sx-paper/data/books/live-*` (~1.8 GB/day; pauses below 8 GB free) |
 
 The pages are on loopback only (the host firewall is off):
@@ -96,10 +99,22 @@ ssh -i ~/Documents/Markets/VPS/hetzner-ash.pem -N -L 8096:127.0.0.1:8096 -L 8094
 
 Redeploy: rsync `services/sx-paper/` to `/opt/sx-paper/src/`, then
 `/opt/sx-paper/venv/bin/pip install -q /opt/sx-paper/src` and restart the unit you changed.
-Current M0 window: see PLAN.md §2.3a item 5 (window 6).
+Current M0 window: see PLAN.md §2.3b (window 7, θ 1¢).
 **Restarting `sx-paper-probe` during the 7-day M0 window restarts the window**
 (pre-registration). `sx-paper-venues` can be restarted freely. To turn Smarkets on, add
 `SMARKETS_SESSION=...` to `/etc/sx-paper.env` and restart `sx-paper-venues` only.
+
+## Live trader (sxp-live, PLAN §2.7)
+
+```bash
+uv run --package sx-paper sxp-live --mode shadow --state data/live   # no orders; fills from the tape
+uv run --package sx-paper sxp-live-smoke                              # real accounts, no position taken
+uv run --package sx-paper sxp-live --mode live --state /var/lib/sx-live
+```
+
+The panel is at http://127.0.0.1:8093/. Kill and Arm need `SX_LIVE_UI_TOKEN`. The secrets,
+host setup and go-live steps are in [deploy/DUBLIN.md](deploy/DUBLIN.md). Shadow runs without
+`SX_API_KEY` too, but then it skips the SX books, so quotes ignore SX's best price.
 
 ## Tests
 
