@@ -116,5 +116,20 @@ CMB_TEST(live_recording_replays_identically) {
   const std::string live_journal = slurp_dir(dir + "/journal");
   require(!live_journal.empty() && live_journal.find("window_act") != std::string::npos, "live journal has the act");
   require(live_journal.find("exec_fill") != std::string::npos, "and the paper fills");
-  require(replayed == live_journal, "byte-identical journals (live vs replay of its recording)");
+  // Records without a time (the catalog build) go to the wall-clock day's file,
+  // so their position in the concatenated live journal depends on today's date.
+  // Timed records must match in order; untimed ones as a set.
+  auto split = [](const std::string& s, bool timed) {
+    std::vector<std::string> out;
+    std::istringstream in(s);
+    for (std::string l; std::getline(in, l);)
+      if (!l.empty() && (l.rfind("{\"t\":0,", 0) != 0) == timed) out.push_back(l);
+    return out;
+  };
+  require(split(replayed, true) == split(live_journal, true),
+          "byte-identical timed records (live vs replay of its recording)");
+  auto untimed_live = split(live_journal, false), untimed_replay = split(replayed, false);
+  std::sort(untimed_live.begin(), untimed_live.end());
+  std::sort(untimed_replay.begin(), untimed_replay.end());
+  require(!untimed_live.empty() && untimed_live == untimed_replay, "identical untimed records");
 }
