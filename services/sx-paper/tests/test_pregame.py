@@ -152,3 +152,14 @@ def test_gztail_partial_flush_and_members(tmp_path):
 def test_ledger_sensitivity_no_rule_row():
     L = Ledger(T0, T0, T0 + 1)
     assert L.sensitivity()[-1]["theta_c"] is None
+
+
+def test_combined_page_injects_card_into_probe_page():
+    from sx_paper.probe.pregame_ui import PAGE, combined
+    from sx_paper.probe.ui import PAGE as PROBE
+
+    out = combined(PROBE)
+    assert out.count('id="pg-card"') == 1 and "pgRefresh" in out
+    assert out.index('id="pg-card"') < out.index('id="results"')  # first card
+    assert combined("<html>no anchor</html>") == "<html>no anchor</html>"
+    assert '"/api/pregame"' in PAGE

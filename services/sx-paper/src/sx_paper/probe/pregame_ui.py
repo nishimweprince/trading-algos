@@ -20,7 +20,7 @@ PAGE = (
     + r"""</style>
 </head>
 <body>
-<header><h1 id="title">SX Bet · pregame maker · Paper</h1><p class="muted" id="sub">Loading…</p><p class="err" id="err"></p></header>
+<header><h1 id="title">SX Bet · pregame maker · Paper</h1><p class="muted"><a href="/" style="color:inherit">← Back to the maker hedge page</a></p><p class="muted" id="sub">Loading…</p><p class="err" id="err"></p></header>
 <main>
   <div class="summaries">
     <section class="summary"><h2>Results</h2><p class="muted" id="results-note"></p><dl id="results"></dl></section>
@@ -116,7 +116,7 @@ function render(s) {
 let last = null;
 async function refresh() {
   try {
-    const r = await fetch("api/summary", { cache: "no-store" });
+    const r = await fetch("/api/pregame", { cache: "no-store" });
     if (!r.ok) throw new Error("HTTP " + r.status);
     last = await r.json();
     $("err").textContent = "";
@@ -134,3 +134,51 @@ let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTime
 </html>
 """
 )
+
+
+_CARD = r"""<section class="summary" id="pg-card" style="grid-column:1/-1"><h2>Pregame maker (C) · unhedged · <a href="/pregame" style="color:inherit">full page →</a></h2><p class="muted" id="pg-note">Loading…</p><dl id="pg"></dl></section>"""
+
+_CARD_JS = r"""<script>
+"use strict";
+async function pgRefresh() {
+  try {
+    const r = await fetch("/api/pregame", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const s = await r.json(), g = s.gate || {}, rk = s.risk || {}, c = s.counts || {};
+    const live = s.caught_up && num(s.lag_s) && s.lag_s < 120;
+    const conds = [g.fills >= g.need_fills, g.events >= g.need_events, num(g.mean_c) && g.mean_c >= g.need_mean_c,
+      num(g.t) && g.t >= g.need_t, num(g.t_event) && g.t_event >= g.need_t, num(g.mean_w) && g.mean_w > 0];
+    $("pg-note").textContent = `Rests on SX pregame at least ${fx(100 * s.params.theta, 1)}¢ above Polymarket's mid, no hedge; scored on Polymarket's mid at kick-off (CLV). ${conds.filter(Boolean).length} of 6 gate conditions met · counts fills from ${utcShort(s.registered * 1000)} UTC` + (live ? "" : " · behind the probe");
+    pairs("pg", [
+      ["Net P&L at capture", usd(g.profit)],
+      ["CLV per share", `${cents(g.mean_c)} / ${cents(g.need_mean_c)}`, num(g.mean_c) ? ok(conds[2]) : ""],
+      ["t", `${fx(g.t, 2)} / ${fx(g.need_t, 1)}`, num(g.t) ? ok(conds[3]) : ""],
+      ["Event t", fx(g.t_event, 2), num(g.t_event) ? ok(conds[4]) : ""],
+      ["Quote-up fills", `${g.fills ?? 0} / ${g.need_fills}`, conds[0] ? "good" : ""],
+      ["Events", `${g.events ?? 0} / ${g.need_events}`, conds[1] ? "good" : ""],
+      ["Waiting for kick-off", String(c.pending ?? 0)],
+      ["Capital at risk", usd(rk.capital).replace("+", "")],
+      ["Largest event", usd(rk.max_event).replace("+", "")],
+    ]);
+    tone();
+  } catch (e) {
+    $("pg-note").textContent = "Pregame ledger unavailable: " + e.message;
+  }
+}
+pgRefresh();
+setInterval(pgRefresh, 10000);
+</script>
+"""
+
+
+def combined(probe_page: str) -> str:
+    """The probe's own page with the strategy C card first among the summary cards.
+
+    The probe page is served as is (its scripts fetch api/summary and api/venues, which
+    the pregame server proxies to the probe), so window 7's page needs no redeploy.
+    """
+    anchor = '<div class="summaries">'
+    if anchor not in probe_page or "</body>" not in probe_page:
+        return probe_page
+    out = probe_page.replace(anchor, anchor + "\n    " + _CARD, 1)
+    return out.replace("</body>", _CARD_JS + "</body>", 1)

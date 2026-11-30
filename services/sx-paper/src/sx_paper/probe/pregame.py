@@ -469,21 +469,53 @@ class Follower:
             "recent": [{k: v for k, v in r.items() if k != "token"} for r in list(L.recent)[:60]],
         }
 
+    async def _probe_get(self, path: str) -> tuple[bytes, str] | None:
+        """GET from the M0 probe's own server (127.0.0.1:probe_port), or None if it is down."""
+        try:
+            r, w = await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", self.a.probe_port), 1.0
+            )
+            w.write(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+            await w.drain()
+            raw = await asyncio.wait_for(r.read(), 5.0)
+            w.close()
+            head, body = raw.split(b"\r\n\r\n", 1)
+            if b" 200 " not in head.split(b"\r\n", 1)[0]:
+                return None
+            ctype = "application/json"
+            for h in head.split(b"\r\n")[1:]:
+                k, _, v = h.decode(errors="replace").partition(":")
+                if k.strip().lower() == "content-type":
+                    ctype = v.strip()
+            return body, ctype
+        except Exception:
+            return None
+
     async def _http(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        from .pregame_ui import PAGE
+        from .pregame_ui import PAGE, combined
 
         try:
             line = (await asyncio.wait_for(reader.readline(), 5)).decode(errors="replace")
             while (await asyncio.wait_for(reader.readline(), 5)) not in (b"\r\n", b"\n", b""):
                 pass
             path = line.split(" ")[1] if " " in line else "/"
-            if path.startswith("/api/status") or path.startswith("/api/summary"):
+            body, ctype = b"not found", "text/plain"
+            if path.startswith("/api/pregame"):
                 body = json.dumps(self.status(), default=str).replace("NaN", "null").encode()
                 ctype = "application/json"
-            elif path in ("/", "/index.html"):
+            elif path.startswith("/pregame"):
                 body, ctype = PAGE.encode(), "text/html; charset=utf-8"
-            else:
-                body, ctype = b"not found", "text/plain"
+            elif path in ("/", "/index.html"):
+                # The probe's page, unchanged, plus a strategy C card (PLAN §2.6).
+                got = await self._probe_get("/")
+                if got:
+                    body, ctype = combined(got[0].decode()).encode(), "text/html; charset=utf-8"
+                else:
+                    body, ctype = PAGE.encode(), "text/html; charset=utf-8"
+            elif path.startswith("/api/"):  # the probe's own API (summary, venues)
+                got = await self._probe_get(path)
+                if got:
+                    body, ctype = got
             code = "200 OK" if body != b"not found" else "404 Not Found"
             writer.write(
                 f"HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
@@ -594,6 +626,9 @@ def main() -> None:
     ap.add_argument("--once", action="store_true", help="read what exists, print a report, exit")
     ap.add_argument("--ui-host", default="127.0.0.1")
     ap.add_argument("--ui-port", type=int, default=8092)
+    ap.add_argument(
+        "--probe-port", type=int, default=8096, help="M0 probe page/API, served at / with a C card"
+    )
     ap.add_argument("--every", type=float, default=5.0, help="follow interval, s")
     a = ap.parse_args()
     f = Follower(a)
