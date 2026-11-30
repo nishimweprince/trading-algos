@@ -1,5 +1,7 @@
 #include "cmb/detect/detector.hpp"
 
+#include <map>
+
 #include <cstring>
 
 #include "cmb/common/clock.hpp"
@@ -52,6 +54,45 @@ void Detector::touch(const model::ContractId& id, bool best_changed) {
   if (it == blocks_of_.end()) return;
   for (const std::size_t b : it->second)
     if (best_changed || windows_[b].open) dirty_.insert(b);
+}
+
+std::string Detector::readiness_json(std::int64_t now_ns) const {
+  struct R {
+    std::uint64_t blocks = 0, ready = 0, no_book = 0, no_snapshot = 0, stale = 0, crossed = 0, one_sided = 0;
+  };
+  std::map<std::string, R> by;
+  for (const auto& b : blocks_) {
+    auto& r = by[std::string(rel::layer_name(b.layer))];
+    ++r.blocks;
+    const char* why = nullptr;
+    bool one_sided = false;
+    for (const auto& m : b.members) {
+      const auto* book = find_book(m);
+      if (!book) { why = "no_book"; break; }
+      if (!book->has_snapshot()) { why = "no_snapshot"; break; }
+      if (book->stale(now_ns, cfg_.max_book_age_ns)) { why = "stale"; break; }
+      const auto& bids = book->levels(model::Side::bid);
+      const auto& asks = book->levels(model::Side::ask);
+      if (!bids.empty() && !asks.empty() && bids.front().key >= asks.front().key) { why = "crossed"; break; }
+      if (bids.empty() || asks.empty()) one_sided = true;
+    }
+    if (!why) {
+      ++r.ready;
+      if (one_sided) ++r.one_sided;
+    } else if (std::string(why) == "no_book") ++r.no_book;
+    else if (std::string(why) == "no_snapshot") ++r.no_snapshot;
+    else if (std::string(why) == "stale") ++r.stale;
+    else ++r.crossed;
+  }
+  std::string out = "{";
+  for (const auto& [layer, r] : by) {
+    if (out.size() > 1) out += ",";
+    out += "\"" + layer + "\":{\"blocks\":" + std::to_string(r.blocks) + ",\"ready\":" + std::to_string(r.ready) +
+           ",\"ready_with_one_sided_member\":" + std::to_string(r.one_sided) + ",\"no_book\":" + std::to_string(r.no_book) +
+           ",\"no_snapshot\":" + std::to_string(r.no_snapshot) + ",\"stale\":" + std::to_string(r.stale) +
+           ",\"crossed\":" + std::to_string(r.crossed) + "}";
+  }
+  return out + "}";
 }
 
 bool Detector::member_books_ok(const rel::Block& block, std::int64_t now_ns) const {

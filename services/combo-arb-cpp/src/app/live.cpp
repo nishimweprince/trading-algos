@@ -573,6 +573,7 @@ std::string LiveApp::status_json() {
                     ",\"book_repaired\":" + std::to_string(engine_->book_repaired) +
                     ",\"resnaps\":" + std::to_string(resnaps_sent_) +
                     ",\"book_disagree\":" + std::to_string(engine_->book_disagree) +
+                    ",\"readiness\":" + engine_->detector().readiness_json(now_wall()) +
                     ",\"eval_us\":{\"p50\":" + io::fmt(lat.percentile_us(0.5)) + ",\"p99\":" +
                     io::fmt(lat.percentile_us(0.99)) + ",\"max\":" + io::fmt(lat.max_us()) + "},\"feeds\":" + feeds +
                     ",\"recorder_lines\":" + std::to_string(recorder_.lines()) + ",\"paper\":" + engine_->summary_json();

@@ -88,6 +88,9 @@ class Detector final {
     std::uint64_t evaluations = 0, cache_hits = 0, skipped_blocks = 0, windows = 0, acts = 0, brute_mismatch = 0;
   };
   [[nodiscard]] const Stats& stats() const noexcept { return stats_; }
+  // Per layer, right now: blocks whose member books all pass (so the solver
+  // runs on them), and for the rest the first failing reason (status page).
+  [[nodiscard]] std::string readiness_json(std::int64_t now_ns) const;
 
  private:
   struct WindowState {
