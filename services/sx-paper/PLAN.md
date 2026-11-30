@@ -130,10 +130,45 @@ neither was chosen to rescue a result.
      It was restarted after 19 minutes: its Python heap was flat, but glibc held freed
      memory and RSS rose 3.5 MB/min (one `malloc_trim` took it from 225 to 109 MB). The
      30 s GC tick now also trims. The restart also deployed `sxp-books`, a separate unit.
-   - **Window 6 (current)** started **2026-11-29 16:55:48Z** on build `2c6faa54`
-     (`live-20261129T1655Z`). It is frozen until **2026-12-06 16:55Z** and is scored with
-     `sxp-probe-report` and the six conditions above. Fees recorded at start: maker 0,
-     taker 0.01. The scoring code is unchanged since `e8f6fec9`.
+   - **Window 6** started **2026-11-29 16:55:48Z** on build `2c6faa54`
+     (`live-20261129T1655Z`). Fees recorded at start: maker 0, taker 0.01. It was closed
+     early on 2026-11-30 by the §2.3b redeploy and is a pilot (§2.5), not a gate run.
+
+### 2.3b AMENDMENT: θ = 1¢ (fixed 2026-11-30, owner's decision, before window 7 started)
+
+**This replaces θ 0.5¢ in §2.3.** Everything else in §2.3 and §2.3a stands. That covers
+react 250 ms, capture 25%, the fee rule, continuity, and all six PASS conditions: at least
+300 quote-up fills, at least 50 events, mean ≥ +0.50¢/sh, t ≥ 2, event-clustered t ≥ 2,
+and share-weighted mean > 0.
+
+- **Why.** A thin edge at quote time is mostly a stale quote. The big losses are
+  Polymarket jumps between the cancel point (T − 250 ms) and the hedge, for example an NFL
+  fill whose ask went 0.44 → 0.87 (−41.7¢). Raising θ to 1¢ improved both recorded
+  windows (table below, mismatched game excluded). It also roughly halves the losing
+  fills and removes the −40¢ tail.
+- **Chosen after seeing data.** θ 1¢ was picked after scoring the window-4 pilot and
+  the first 20.6 h of window 6. Neither may count toward the 1¢ gate. The 1¢ gate runs
+  only on **window 7**, which starts at the redeploy, with the same 7-day continuity rule.
+- **Secondary (reported, not gating):** the same window scored at θ 0.5¢.
+- **Rejected in the same exploratory pass:** pausing quotes for N s after a Polymarket
+  move of x¢ (N 2/5/10 s, x 1–5¢). Every variant lowered mean and t, because the
+  worst losers had a flat Polymarket before the cancel point, and takers come when
+  prices move. Raising θ for NFL only looked better in window 6, but that rests on one
+  fill, and the pilot had no NFL to check it against. It was not adopted.
+- **Code change:** only the default θ, now 0.01, in `Params`, `sxp-probe-live` and
+  `sxp-probe-report`. The scoring formula is unchanged.
+
+| Window (exploratory) | θ | Quote-up | Events | Mean ¢/sh | t | Event t | Losing fills | Worst |
+|---|---|---|---|---|---|---|---|---|
+| Window 4 pilot (16.6 h) | 0.5¢ | 282 | 82 | +0.89 | 3.95 | 4.9 | 42 | −43.4¢ |
+| Window 4 pilot (16.6 h) | **1¢** | 174 | 67 | **+1.36** | **5.36** | 3.8 | 22 | −14.8¢ |
+| Window 6, first 20.6 h | 0.5¢ | 202 | 59 | +1.27 | 4.42 | 2.6 | 22 | −41.7¢ |
+| Window 6, first 20.6 h | **1¢** | 128 | 47 | **+1.95** | **6.70** | 5.7 | 9 | −8.6¢ |
+
+Window log for the 1¢ gate:
+- **Window 7 (current)** started **WINDOW7_START** on build `WINDOW7_BUILD`
+  (`WINDOW7_DIR`). It is frozen until **WINDOW7_END** and is scored with
+  `sxp-probe-report` (default θ 1¢) and the six conditions.
 
 ### 2.4 Window-4 pilot (16.6 h, 2026-11-28 23:18Z to 2026-11-29 15:53Z; not counted)
 
@@ -169,6 +204,13 @@ Known biases of the probe, to report alongside the result:
 - **Settlement.** SX voids (`NO_CONTEST`) refund, while a Polymarket void may resolve
   50/50. Soccer 1X2 is 90-minute play on both venues.
 
+### 2.5 Window-6 pilot (20.6 h, 2026-11-29 16:55Z to 2026-11-30; not counted)
+
+Scored at its pre-registered θ 0.5¢, with the mismatched game (`L21064873`, a name-match bug)
+excluded: 202 quote-up fills, 59 events, mean +1.27¢ (median +1.03¢), t 4.42, event-clustered t
+2.61, and share-weighted mean +1.61¢. In-play gave 189 fills at +1.33¢. No mapped league plays
+04:20–14:20 UTC, so the window held about 13 h of games.
+
 ## 3. Layout
 
 ```
@@ -192,7 +234,7 @@ tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ rej
 
 | M | What | Needs | Exit |
 |---|---|---|---|
-| M0 | Probe: 7-day VM recording + report against §2.3 | VM | Gate verdict written here |
+| M0 | Probe: 7-day VM recording + report against §2.3 (θ 1¢ per §2.3b) | VM | Gate verdict written here |
 | M0v | Cross-venue monitor (sx-paper-venues): coverage, windows, hedge quality per venue | Running beside M0 | Window and hedge stats per venue pair after 7 days; decides which venue joins A's executor |
 | M1 | SX account + API key: `fees-v3`, `orderbook_v3` WebSocket, verify `sx_book` field names, record SX books beside the tape. **Built 2026-11-29:** read-only key, fees read (maker 0), fields verified (`size`, not `totalSize`), `sxp-books` recording every event in the probe's leagues | Key (no funds) | 24 h of SX books on tape |
 | M2 | Mapper rule checks: void rules per league, soccer 90-minute text, overtime, and SX quarter and whole lines (split or push) | M1 | Every admitted pair has a rules hash on both legs |

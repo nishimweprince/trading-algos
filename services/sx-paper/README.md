@@ -96,7 +96,7 @@ ssh -i ~/Documents/Markets/VPS/hetzner-ash.pem -N -L 8096:127.0.0.1:8096 -L 8094
 
 Redeploy: rsync `services/sx-paper/` to `/opt/sx-paper/src/`, then
 `/opt/sx-paper/venv/bin/pip install -q /opt/sx-paper/src` and restart the unit you changed.
-Current M0 window: see PLAN.md §2.3a item 5 (window 6).
+Current M0 window: see PLAN.md §2.3b (window 7, θ 1¢).
 **Restarting `sx-paper-probe` during the 7-day M0 window restarts the window**
 (pre-registration). `sx-paper-venues` can be restarted freely. To turn Smarkets on, add
 `SMARKETS_SESSION=...` to `/etc/sx-paper.env` and restart `sx-paper-venues` only.

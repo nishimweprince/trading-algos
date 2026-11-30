@@ -20,7 +20,7 @@ GATE_FILLS, GATE_EVENTS, GATE_MEAN_C, GATE_T = 300, 50, 0.50, 2.0
 @dataclass(frozen=True)
 class Params:
     react_ms: float = 250.0
-    theta: float = 0.005
+    theta: float = 0.01  # §2.3b (was 0.005)
     sx_maker_fee: float = 0.0
     sx_taker_fee: float = 0.0
     capture: float = 0.25
