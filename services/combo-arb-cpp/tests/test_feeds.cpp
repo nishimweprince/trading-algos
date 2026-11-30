@@ -117,3 +117,19 @@ CMB_TEST(replay_line_round_trip) {
   b.bids = {{model::px_key(0.4), 10}};
   require(d.parse(io::replay_line(b)) && io::parse_replay_event(d.root(), back, error) && back.bids.size() == 1, "book");
 }
+
+// best_bid_ask precedes the price_change it describes (Hetzner recording
+// 2026-11-30), so it is not an integrity check: the parser drops it.
+CMB_TEST(poly_feed_ignores_best_bid_ask) {
+  model::Contract c;
+  c.id = {model::Venue::P, "m"};
+  c.yes_token = "y";
+  c.no_token = "n";
+  venue::PolyFeedParser p;
+  p.set_universe({c});
+  std::vector<io::ReplayEvent> ev;
+  p.parse(R"({"event_type":"best_bid_ask","market":"m","asset_id":"y","best_bid":"0.4","best_ask":"0.6","timestamp":"1"})",
+          1, ev);
+  require(ev.empty(), "no event from best_bid_ask");
+  require_eq(p.ignored_best_bid_ask, std::uint64_t{1}, "counted as ignored");
+}

@@ -35,7 +35,7 @@ class PolyFeedParser final {
   std::vector<std::string> take_new_markets();
   [[nodiscard]] std::size_t yes_tokens() const noexcept { return by_token_.size(); }
 
-  std::uint64_t frames = 0, unknown = 0, foreign_tokens = 0;
+  std::uint64_t frames = 0, unknown = 0, foreign_tokens = 0, ignored_best_bid_ask = 0;
 
  private:
   std::map<std::string, model::ContractId> by_token_;

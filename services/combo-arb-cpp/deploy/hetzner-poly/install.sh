@@ -24,3 +24,7 @@ for k in full incr; do
   install -D -m 644 "$here/cmb-catalog-$k@poly.timer.conf" "/etc/systemd/system/cmb-catalog-$k@poly.timer.d/hetzner.conf"
 done
 systemctl daemon-reload
+# The 15-min incremental pull peaks at ~3.2 GB (it reloads the whole 1 GB
+# catalog to compact it), which with the app is over the slice: full pulls only.
+systemctl disable --now cmb-catalog-incr@poly.timer 2>/dev/null || true
+grep -q '^CMB_POLY_NEW_MARKET_PULL=' /etc/cmb-poly.env || echo 'CMB_POLY_NEW_MARKET_PULL=false' >> /etc/cmb-poly.env

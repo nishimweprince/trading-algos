@@ -297,10 +297,16 @@ void Replay::apply_book(const ReplayEvent& ev) {
     const int best_after = lv.empty() ? -1 : lv.front().key;
     best_changed = best_before != best_after || key == best_after;
   } else {  // best: venue-reported best quotes
-    if (book.check_reported(ev.bid, ev.ask))
+    // A book already invalid has nothing to check: counting it would turn one
+    // disagreement into a run of them until the next snapshot.
+    if (!book.has_snapshot()) {
+      ++book_unchecked;
+    } else if (book.check_reported(ev.bid, ev.ask)) {
       ++book_agree;
-    else
+    } else {
       ++book_disagree;
+      if (resnap.size() < 100000) resnap.push_back(ev.id);  // the live app asks the venue for a fresh snapshot
+    }
   }
   detector_.touch(ev.id, best_changed);
 }
