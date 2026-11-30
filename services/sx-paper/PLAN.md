@@ -132,7 +132,7 @@ neither was chosen to rescue a result.
      30 s GC tick now also trims. The restart also deployed `sxp-books`, a separate unit.
    - **Window 6** started **2026-11-29 16:55:48Z** on build `2c6faa54`
      (`live-20261129T1655Z`). Fees recorded at start: maker 0, taker 0.01. It was closed
-     early on 2026-11-30 by the §2.3b redeploy and is a pilot (§2.5), not a gate run.
+     early at 2026-11-30 13:22:33Z by the §2.3b redeploy and is a pilot (§2.5), not a gate run.
 
 ### 2.3b AMENDMENT: θ = 1¢ (fixed 2026-11-30, owner's decision, before window 7 started)
 
@@ -147,7 +147,7 @@ and share-weighted mean > 0.
   windows (table below, mismatched game excluded). It also roughly halves the losing
   fills and removes the −40¢ tail.
 - **Chosen after seeing data.** θ 1¢ was picked after scoring the window-4 pilot and
-  the first 20.6 h of window 6. Neither may count toward the 1¢ gate. The 1¢ gate runs
+  the first 20.4 h of window 6. Neither may count toward the 1¢ gate. The 1¢ gate runs
   only on **window 7**, which starts at the redeploy, with the same 7-day continuity rule.
 - **Secondary (reported, not gating):** the same window scored at θ 0.5¢.
 - **Rejected in the same exploratory pass:** pausing quotes for N s after a Polymarket
@@ -162,12 +162,12 @@ and share-weighted mean > 0.
 |---|---|---|---|---|---|---|---|---|
 | Window 4 pilot (16.6 h) | 0.5¢ | 282 | 82 | +0.89 | 3.95 | 4.9 | 42 | −43.4¢ |
 | Window 4 pilot (16.6 h) | **1¢** | 174 | 67 | **+1.36** | **5.36** | 3.8 | 22 | −14.8¢ |
-| Window 6, first 20.6 h | 0.5¢ | 202 | 59 | +1.27 | 4.42 | 2.6 | 22 | −41.7¢ |
-| Window 6, first 20.6 h | **1¢** | 128 | 47 | **+1.95** | **6.70** | 5.7 | 9 | −8.6¢ |
+| Window 6, first 20.4 h | 0.5¢ | 202 | 59 | +1.27 | 4.42 | 2.6 | 22 | −41.7¢ |
+| Window 6, first 20.4 h | **1¢** | 128 | 47 | **+1.95** | **6.70** | 5.7 | 9 | −8.6¢ |
 
 Window log for the 1¢ gate:
-- **Window 7 (current)** started **WINDOW7_START** on build `WINDOW7_BUILD`
-  (`WINDOW7_DIR`). It is frozen until **WINDOW7_END** and is scored with
+- **Window 7 (current)** started **2026-11-30 13:22:33Z** on build `5b43b596`
+  (`live-20261130T1322Z`). It is frozen until **2026-12-07 13:22Z** and is scored with
   `sxp-probe-report` (default θ 1¢) and the six conditions.
 
 ### 2.4 Window-4 pilot (16.6 h, 2026-11-28 23:18Z to 2026-11-29 15:53Z; not counted)
@@ -204,7 +204,7 @@ Known biases of the probe, to report alongside the result:
 - **Settlement.** SX voids (`NO_CONTEST`) refund, while a Polymarket void may resolve
   50/50. Soccer 1X2 is 90-minute play on both venues.
 
-### 2.5 Window-6 pilot (20.6 h, 2026-11-29 16:55Z to 2026-11-30; not counted)
+### 2.5 Window-6 pilot (20.4 h, 2026-11-29 16:55Z to 2026-11-30 13:22Z; not counted)
 
 Scored at its pre-registered θ 0.5¢, with the mismatched game (`L21064873`, a name-match bug)
 excluded: 202 quote-up fills, 59 events, mean +1.27¢ (median +1.03¢), t 4.42, event-clustered t
