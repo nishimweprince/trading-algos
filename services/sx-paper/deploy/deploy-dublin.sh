@@ -10,6 +10,7 @@
 #   --env-file FILE   upload FILE as /etc/sx-live.env (root 600). Otherwise the file must
 #                     already exist on the host (see DUBLIN.md §3). Secrets are never echoed.
 #   --mode MODE       set SXL_MODE=shadow|live in /etc/sx-live.env before (re)starting
+#   --preset NAME     set SXL_ARGS="--preset NAME" (standard | micro) in /etc/sx-live.env
 #   --smoke           run sxp-live-smoke on the host after installing, before (re)starting
 #   --no-restart      install only; leave the running service alone
 #
@@ -27,13 +28,14 @@
 # (/var/lib/sx-live/KILL) survives a deploy.
 set -euo pipefail
 
-HOST="" ; KEY="" ; USER_="ec2-user" ; ENV_FILE="" ; MODE="" ; SMOKE=0 ; RESTART=1
+HOST="" ; KEY="" ; USER_="ec2-user" ; ENV_FILE="" ; MODE="" ; PRESET="" ; SMOKE=0 ; RESTART=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -i) KEY="$2"; shift 2 ;;
     -u) USER_="$2"; shift 2 ;;
     --env-file) ENV_FILE="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
+    --preset) PRESET="$2"; shift 2 ;;
     --smoke) SMOKE=1; shift ;;
     --no-restart) RESTART=0; shift ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
@@ -43,6 +45,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$HOST" ]] || { echo "usage: $0 HOST [-i key] [-u user] [--env-file f] [--mode shadow|live] [--smoke] [--no-restart]" >&2; exit 2; }
 [[ -z "$MODE" || "$MODE" == shadow || "$MODE" == live ]] || { echo "--mode must be shadow or live" >&2; exit 2; }
+[[ -z "$PRESET" || "$PRESET" == standard || "$PRESET" == micro ]] || { echo "--preset must be standard or micro" >&2; exit 2; }
 [[ -z "$ENV_FILE" || -f "$ENV_FILE" ]] || { echo "no such env file: $ENV_FILE" >&2; exit 2; }
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -79,7 +82,7 @@ SUDO="sudo"
 if [[ -n "$SUDO" ]]; then
   "${SSH[@]}" "$TARGET" "sudo -n true" || { echo "need passwordless sudo for $USER_ on $HOST (or use -u root)" >&2; exit 1; }
 fi
-"${SSH[@]}" "$TARGET" "$SUDO env BRANCH='$BRANCH' COMMIT='$COMMIT' MODE='$MODE' SMOKE='$SMOKE' RESTART='$RESTART' bash -s" <<'REMOTE'
+"${SSH[@]}" "$TARGET" "$SUDO env BRANCH='$BRANCH' COMMIT='$COMMIT' MODE='$MODE' PRESET='$PRESET' SMOKE='$SMOKE' RESTART='$RESTART' bash -s" <<'REMOTE'
 set -euo pipefail
 D=/tmp/sx-live-deploy
 APP=/opt/sx-live
@@ -127,14 +130,20 @@ if [ -n "$MODE" ]; then
   if grep -q '^SXL_MODE=' /etc/sx-live.env; then sed -i "s/^SXL_MODE=.*/SXL_MODE=$MODE/" /etc/sx-live.env
   else echo "SXL_MODE=$MODE" >> /etc/sx-live.env; fi
 fi
+if [ -n "$PRESET" ]; then
+  if grep -q '^SXL_ARGS=' /etc/sx-live.env; then sed -i "s/^SXL_ARGS=.*/SXL_ARGS=--preset $PRESET/" /etc/sx-live.env
+  else echo "SXL_ARGS=--preset $PRESET" >> /etc/sx-live.env; fi
+fi
 CUR_MODE="$(sed -n 's/^SXL_MODE=//p' /etc/sx-live.env | tail -1)"
 [ "$CUR_MODE" = shadow ] || [ "$CUR_MODE" = live ] || { echo "SXL_MODE must be shadow or live (got '$CUR_MODE')" >&2; exit 1; }
-need="SX_API_KEY"
+need=""  # shadow runs without keys (without SX_API_KEY it skips the SX books)
 [ "$CUR_MODE" = live ] && need="SX_API_KEY SX_PRIVATE_KEY PM_PRIVATE_KEY PM_FUNDER PM_SIG_TYPE SX_LIVE_UI_TOKEN"
 missing=""
 for v in $need; do grep -q "^$v=." /etc/sx-live.env || missing="$missing $v"; done
 [ -z "$missing" ] || { echo "/etc/sx-live.env lacks:$missing (required for SXL_MODE=$CUR_MODE)" >&2; exit 1; }
 grep -q '^SX_LIVE_UI_TOKEN=.' /etc/sx-live.env || echo "    note: no SX_LIVE_UI_TOKEN, so the panel's Kill and Arm buttons are disabled"
+grep -q '^SX_API_KEY=.' /etc/sx-live.env || echo "    note: no SX_API_KEY, so shadow ignores SX's best price"
+echo "    extra args: $(sed -n 's/^SXL_ARGS=//p' /etc/sx-live.env | tail -1)"
 echo "    env ok for SXL_MODE=$CUR_MODE"
 
 # --- Polymarket geoblock from this host (orders only; matters for live)
@@ -181,6 +190,7 @@ import json
 s = json.load(open("/tmp/sx-live-state.json"))
 f = s["feeds"]
 print(f"    mode={s['mode']} killed={s['killed']} healthy={s['healthy']} ({s['health']})")
+print(f"    preset={s.get('preset')} strategies={s['strategies']} cash={s.get('cash')}")
 print(f"    mapped outcomes={f['catalog_rows']} pm books={f['pm_books']}/{f['pm_tokens']} sx events={f['sx_events']} account={f['account']}")
 PY
   else

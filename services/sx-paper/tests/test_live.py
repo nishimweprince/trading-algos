@@ -165,7 +165,7 @@ class FakeSxBooks:
         self.books = {}
 
 
-def _engine(tmp_path, game_time, pm=None, strategies="BC"):
+def _engine(tmp_path, game_time, pm=None, strategies="BC", caps=None, **params):
     books = PmBooks()
     b = books.books[TOK] = PmBook()
     b.bids, b.asks, b.t_msg = {0.49: 100}, {0.50: 100}, time.time()
@@ -181,8 +181,8 @@ def _engine(tmp_path, game_time, pm=None, strategies="BC"):
         sx_books=FakeSxBooks(),
         account=None,
         ledger=Ledger(str(tmp_path / "t.sqlite")),
-        caps=risk.Caps(),
-        params=Params(strategies=strategies),
+        caps=caps or risk.Caps(),
+        params=Params(strategies=strategies, **params),
         state_dir=tmp_path,
     )
     e.index()
@@ -372,5 +372,117 @@ def test_fill_to_hedge_timed(tmp_path):
         )
         await _settle()
         assert len(e.e2e["fill_to_hedge"]) == 1 and e.e2e["fill_to_hedge"][0] < 50
+
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- micro preset / cash
+def test_presets_fill_unset_flags():
+    from sx_paper.live.main import args
+
+    a = args(["--preset", "micro"])
+    assert (a.strategies, a.cap_order, a.cap_total, a.b_max_q, a.sx_bankroll) == (
+        "B",
+        5.0,
+        25.0,
+        0.65,
+        15.0,
+    )
+    a = args(["--preset", "micro", "--cap-order", "7", "--strategies", "BC"])
+    assert a.cap_order == 7.0 and a.strategies == "BC" and a.cap_c == 0.0
+    a = args([])
+    assert a.preset == "standard" and a.cap_order == 10.0 and a.sx_bankroll is None
+
+
+MICRO = dict(caps=risk.Caps(25, 5, 10, 5, 0, 5), b_max_q=0.65, min_stake=5.0)
+
+
+def _posted(e):
+    return list(e.orders.values())
+
+
+def test_micro_sizes_to_cash_and_reserves_hedge(tmp_path):
+    async def go():
+        e, sx, _ = _engine(
+            tmp_path, time.time() - 600, strategies="B", sx_bankroll=15.0, pm_bankroll=15.0, **MICRO
+        )
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        (o,) = _posted(e)
+        assert o.stake == pytest.approx(5.0)
+        sx_room, pm_room, src = e.cash_room()
+        assert src == "simulated bankroll"
+        assert sx_room == pytest.approx(10.0)
+        # a resting B order reserves its whole hedge: shares x worst hedge price
+        assert pm_room == pytest.approx(15.0 - 5 / (1 - o.q) * solve_limit(o.q, 0.02))
+
+    asyncio.run(go())
+
+
+def test_micro_blocks_when_hedge_cash_short(tmp_path):
+    async def go():
+        e, sx, _ = _engine(
+            tmp_path, time.time() - 600, strategies="B", sx_bankroll=15.0, pm_bankroll=4.0, **MICRO
+        )
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert not e.orders and e.counts["blocked"].get("cash") == 1
+
+    asyncio.run(go())
+
+
+def test_b_price_ceiling(tmp_path):
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600, strategies="B", b_max_q=0.40)
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert not e.orders and e.counts["blocked"].get("q_max", 0) >= 1
+
+    asyncio.run(go())
+
+
+def test_live_without_balances_does_not_quote(tmp_path):
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600, strategies="B", **MICRO)
+        e.mode = "live"
+        assert e.cash_room()[:2] == (0.0, 0.0)
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert not e.orders
+        e.balances.update(sx_available=15.0, pm_usdc=15.0, t=time.time())
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert len(e.orders) == 1 and e.cash_room()[0] == pytest.approx(10.0)
+
+    asyncio.run(go())
+
+
+def test_b_never_posts_an_unhedgeable_order(tmp_path):
+    async def go():
+        # $3 of SX room at q ~0.52: 6.3 shares would be hedgeable, but min_stake 5 blocks it
+        e, sx, _ = _engine(
+            tmp_path, time.time() - 600, strategies="B", sx_bankroll=3.0, pm_bankroll=15.0, **MICRO
+        )
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert not e.orders
+        # without our floor, $3 at q ~0.52 -> 6.3 shares >= 5: allowed; $2 -> 4.2 shares: not
+        for d in ("b", "c"):
+            (tmp_path / d).mkdir()
+        e2, _, _ = _engine(
+            tmp_path / "b", time.time() - 600, strategies="B", sx_bankroll=2.0, pm_bankroll=15.0
+        )
+        e2.sx.min_order = 1.0
+        await e2.reconcile((MH, True), time.time())
+        await _settle()
+        assert not e2.orders
+        e3, _, _ = _engine(
+            tmp_path / "c", time.time() - 600, strategies="B", sx_bankroll=3.0, pm_bankroll=15.0
+        )
+        e3.sx.min_order = 1.0
+        await e3.reconcile((MH, True), time.time())
+        await _settle()
+        (o,) = e3.orders.values()
+        assert o.stake / (1 - o.q) >= 5
 
     asyncio.run(go())

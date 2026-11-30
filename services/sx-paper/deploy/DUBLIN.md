@@ -124,19 +124,39 @@ ssh -L 8093:127.0.0.1:8093 root@DUBLIN      # then open http://localhost:8093
 3. **Kill:** use the panel button, or run `systemctl stop sx-live`. Either way, every order is
    cancelled. A kill persists across restarts in `/var/lib/sx-live/KILL` until you press Arm.
 
-## 6. Day-one caps (owner, 2026-11-30)
+## 6. Presets and caps
 
-| Cap | Value |
-|---|---|
-| Open capital (worst case, resting orders + unsettled fills + hedge cost) | $100 |
-| Per SX order | $10 (SX minimum is $5) |
-| Per event | $25 |
-| B unhedged | $10 |
-| C liability | $40 |
-| Daily loss stop (kill) | −$20 |
+Pick a preset with `--preset` on the deploy script, which writes `SXL_ARGS=--preset NAME` into
+`/etc/sx-live.env`. You can also set it on the command line. Explicit flags (`--cap-order 7`
+and so on) override the preset.
 
-These are flags on `sxp-live` (`--cap-total` and the like). To change them, add the flags to
-the unit's ExecStart.
+| Setting | `standard` ($100 account) | `micro` ($15 on each venue) |
+|---|---|---|
+| Strategies | B + C | **B only** |
+| Open capital (worst case: resting orders, unsettled fills, hedge cost) | $100 | $25 |
+| Per SX order | $10 | $5, also the minimum (`--min-stake`) |
+| Per event | $25 | $10 |
+| B unhedged | $10 | $5 |
+| C liability | $40 | $0 (C off) |
+| Daily loss stop (kill) | −$20 | −$5 |
+| Highest q quoted by B (`--b-max-q`) | 0.98 | 0.65 |
+
+Both presets also apply these rules:
+
+- **Cash sizing.** Live, each new order fits the free USDC polled from both venues every 15 s,
+  minus what was spent since the last poll. Every resting order counts as fully filled. A
+  resting B order also reserves its whole Polymarket hedge (shares × worst hedge price). If
+  the balances are unknown or more than 2 min old, nothing is posted. In shadow, `micro`
+  simulates $15 on each venue.
+- **Hedgeable size.** B never posts an order whose full fill would be below Polymarket's
+  5-share or $1 minimum.
+- **SX minimum.** SX's own minimum is read from `/metadata/obv3` at start. It is currently $1:
+  the docs page said $5, but mainnet metadata says 1,000,000 base units.
+
+With `micro` at q ≈ 0.5, a filled $5 order ties up about $5 on SX and $5 on Polymarket until
+the game settles. That allows about two B positions at a time. Expect cents per fill, on the
+order of $0.15–0.20 at the pilots' +1.5¢/sh. Treat it as a live test of the system, not a
+source of income.
 
 ## 7. Funding
 

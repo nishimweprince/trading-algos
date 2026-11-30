@@ -58,6 +58,16 @@ class Params:
     hb_timeout_s: int = 15
     max_loop_lag_ms: float = 500.0
     strategies: str = "BC"
+    preset: str = "standard"
+    min_stake: float = 0.0  # our floor per SX order (the venue minimum applies anyway)
+    b_max_q: float = 0.98  # B: no quote above this q (hedge cost per $ of SX stake ~ q/(1-q))
+    # Cash. Live: free USDC from the venues (polled every balance_poll_s), minus what this
+    # process committed since the last poll and what resting orders could still need.
+    # Shadow: these bankrolls stand in for the balances (None = unlimited).
+    sx_bankroll: float | None = None
+    pm_bankroll: float | None = None
+    balance_poll_s: float = 15.0
+    balance_max_age_s: float = 120.0
 
 
 @dataclass
@@ -147,6 +157,7 @@ class Engine:
         self.log_tail: list[tuple[float, str, str]] = []
         self.counts = {"posts": 0, "cancels": 0, "fills": 0, "hedges": 0, "blocked": {}}
         self.balances: dict = {}
+        self.spent = {"sx": 0.0, "pm": 0.0}  # committed since the last balance poll (live)
         self.t_start = time.time()
 
     # ------------------------------------------------------------ utils
@@ -213,6 +224,48 @@ class Engine:
     def exposure(self) -> risk.Exposure:
         return risk.exposure(self.orders.values(), self.positions.values(), self.day_pnl())
 
+    def _reserves(self) -> tuple[float, float]:
+        """Cash that resting orders and pending hedges could still take: (SX, Polymarket).
+
+        Every resting order may fill in full (its stake on SX); every resting B order then
+        needs its hedge (shares x worst hedge price); unhedged B shares still need theirs."""
+        sx = pm = 0.0
+        for o in self.orders.values():
+            sx += o.remaining
+            if o.strat == "B":
+                pm += o.remaining / (1 - o.q) * solve_limit(o.q, self.p.hedge_max_loss)
+        for p in self.positions.values():
+            if p.strat == "B" and not p.failed:
+                pm += p.unhedged_shares() * solve_limit(p.q, self.p.hedge_max_loss_late)
+        return sx, pm
+
+    def cash_room(self) -> tuple[float, float, str]:
+        """(SX room, Polymarket room, source) for NEW orders."""
+        sx_res, pm_res = self._reserves()
+        if self.mode == "live":
+            b = self.balances
+            if (
+                b.get("sx_available") is None
+                or b.get("pm_usdc") is None
+                or time.time() - b.get("t", 0) > self.p.balance_max_age_s
+            ):
+                return 0.0, 0.0, "balances unknown"
+            return (
+                b["sx_available"] - self.spent["sx"] - sx_res,
+                b["pm_usdc"] - self.spent["pm"] - pm_res,
+                "live balances",
+            )
+        if self.p.sx_bankroll is None and self.p.pm_bankroll is None:
+            return math.inf, math.inf, "unlimited"
+        open_pos = [p for p in self.positions.values() if not (p.settled or p.failed)]
+        sx = (self.p.sx_bankroll if self.p.sx_bankroll is not None else math.inf) - sum(
+            p.stake for p in open_pos
+        )
+        pm = (self.p.pm_bankroll if self.p.pm_bankroll is not None else math.inf) - sum(
+            p.hedge_cost + p.hedge_fee for p in open_pos
+        )
+        return sx - sx_res, pm - pm_res, "simulated bankroll"
+
     # ------------------------------------------------------------ targets
     def target(self, key: tuple, strat: str, now: float):
         """(q, stake, why) for the quote we want on catalog key for strat; q None = no quote."""
@@ -256,6 +309,8 @@ class Engine:
             stake = self.caps.per_order
         if not 0.02 <= q <= 0.98:
             return None, 0.0, "range"
+        if strat == "B" and q > self.p.b_max_q + 1e-9:
+            return None, 0.0, "q_max"
         return q, stake, "ok"
 
     def still_ok(self, o: Order, now: float) -> bool:
@@ -325,9 +380,25 @@ class Engine:
                 return
             e = self.exposure()
             stake = min(stake, risk.fit_stake(self.caps, e, strat, r["eventId"], stake))
+            sx_room, pm_room, _src = self.cash_room()
+            cash_cap = sx_room
+            if strat == "B":  # the fill's hedge must be payable: N * lim <= Polymarket room
+                lim = solve_limit(q, self.p.hedge_max_loss)
+                cash_cap = min(cash_cap, pm_room * (1 - q) / max(lim, 1e-6))
+            cash_short = cash_cap < stake
+            stake = min(stake, cash_cap)
             stake = math.floor(stake * 100) / 100
-            if stake < self.sx.min_order:
-                why = risk.allow(self.caps, e, strat, r["eventId"], self.sx.min_order) or "small"
+            need = max(self.sx.min_order, self.p.min_stake)
+            if strat == "B":
+                # a fill must be hedgeable: N = stake / (1 - q) shares >= Polymarket's minimum
+                # size and >= $1 at the hedge price (a smaller partial fill still waits for
+                # the rehedge sweep, but a whole order never starts out unhedgeable)
+                lim = solve_limit(q, self.p.hedge_max_loss)
+                need = max(need, (1 - q) * max(self.pm.min_shares, 1.0 / max(lim, 1e-6)))
+            if stake < need - 1e-9:
+                why = risk.allow(self.caps, e, strat, r["eventId"], need) or (
+                    "cash" if cash_short else "small"
+                )
                 self.counts["blocked"][why] = self.counts["blocked"].get(why, 0) + 1
                 return
             now = time.time()
@@ -471,6 +542,7 @@ class Engine:
         )
         self.positions[fid] = p
         self.counts["fills"] += 1
+        self.spent["sx"] += stake
         if o is None:
             p.notes.append("fill of an order this process did not post: q from fillOdds")
         elif live_order:
@@ -537,6 +609,7 @@ class Engine:
             self.counts["hedges"] += 1
             self.hedge_lat = (self.hedge_lat + [f.ms])[-500:]
             if f.shares > 0 and f.avg_price:
+                self.spent["pm"] += f.shares * f.avg_price + hedge_fee(f.shares, f.avg_price)
                 p.hedged += f.shares
                 p.hedge_cost += f.shares * f.avg_price
                 p.hedge_fee += hedge_fee(f.shares, f.avg_price)
@@ -679,22 +752,23 @@ class Engine:
                 self.log("error", f"fills poll: {type(ex).__name__}: {ex}")
 
     async def balances_loop(self) -> None:
+        """Live: poll free USDC on both venues. `spent` covers fills between polls."""
         while True:
             try:
                 if self.mode == "live":
+                    spent0 = dict(self.spent)
                     b = await self.sx.balance()
                     rows = b.get("balances", []) if isinstance(b, dict) else []
-                    self.balances["sx_available"] = (
-                        sum(int(x.get("availableAmount") or 0) for x in rows) / 1e6
-                    )
-                    self.balances["sx_escrowed"] = (
-                        sum(int(x.get("escrowedAmount") or 0) for x in rows) / 1e6
-                    )
-                    self.balances["pm_usdc"] = await self.pm.balance()
+                    sx_av = sum(int(x.get("availableAmount") or 0) for x in rows) / 1e6
+                    sx_es = sum(int(x.get("escrowedAmount") or 0) for x in rows) / 1e6
+                    pm = await self.pm.balance()
+                    self.balances.update(sx_available=sx_av, sx_escrowed=sx_es, pm_usdc=pm)
+                    # what was spent while we polled stays counted; the rest is in the balances
+                    self.spent = {k: max(0.0, self.spent[k] - spent0[k]) for k in self.spent}
                 self.balances["t"] = time.time()
             except Exception as ex:
                 self.log("error", f"balances: {type(ex).__name__}: {ex}")
-            await asyncio.sleep(60)
+            await asyncio.sleep(self.p.balance_poll_s if self.mode == "live" else 60)
 
     # ------------------------------------------------------------ status
     def status(self) -> dict:
@@ -782,6 +856,12 @@ class Engine:
             "started": self.t_start,
             "strategies": self.p.strategies,
             "caps": self.caps.__dict__,
+            "preset": self.p.preset,
+            "b_max_q": self.p.b_max_q,
+            "cash": {
+                k: (None if isinstance(v, float) and math.isinf(v) else v)
+                for k, v in zip(("sx_room", "pm_room", "source"), self.cash_room(), strict=True)
+            },
             "exposure": {
                 "total": e.total,
                 "unhedged": e.unhedged,

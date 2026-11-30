@@ -6,12 +6,13 @@ Wants=network-online.target
 [Service]
 User=sxl
 Group=sxl
-# SX_API_KEY, SX_PRIVATE_KEY, PM_PRIVATE_KEY, PM_FUNDER, PM_SIG_TYPE, SX_LIVE_UI_TOKEN, SXL_MODE (shadow|live)
+# SX_API_KEY, SX_PRIVATE_KEY, PM_PRIVATE_KEY, PM_FUNDER, PM_SIG_TYPE, SX_LIVE_UI_TOKEN, SXL_MODE (shadow|live),
+# SXL_ARGS (optional extra flags, e.g. "--preset micro")
 EnvironmentFile=/etc/sx-live.env
 Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=/opt/sx-live
 StateDirectory=sx-live
-ExecStart=/opt/sx-live/venv/bin/sxp-live --mode ${SXL_MODE} --state /var/lib/sx-live --host 127.0.0.1 --port 8093
+ExecStart=/opt/sx-live/venv/bin/sxp-live --mode ${SXL_MODE} --state /var/lib/sx-live --host 127.0.0.1 --port 8093 $SXL_ARGS
 # SIGTERM -> the trader cancels every SX order before exiting. If it dies instead, SX's
 # heartbeat (15 s) cancels them. A crash restarts it; it cancels all again on start.
 KillSignal=SIGTERM

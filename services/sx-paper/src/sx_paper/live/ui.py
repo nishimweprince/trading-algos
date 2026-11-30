@@ -44,6 +44,7 @@ input { font:inherit; padding:6px 8px; border-radius:8px; border:1px solid var(-
   <div class="strip">
     <span id="mode" class="badge">…</span>
     <span id="health" class="badge">…</span>
+    <span id="preset" class="badge">…</span>
     <span id="kill" class="muted"></span>
     <span style="flex:1"></span>
     <input id="tok" type="password" placeholder="control token">
@@ -105,6 +106,7 @@ function render(s) {
   h.textContent = s.healthy ? "quoting" : "paused: " + s.health;
   h.className = "badge" + (s.healthy ? "" : " killed");
   $("kill").textContent = s.killed ? s.kill_reason : "";
+  $("preset").textContent = `preset ${s.preset} · ${s.strategies} · B q ≤ ${s.b_max_q}`;
   const S = s.summary, E = s.exposure, C = s.caps, F = s.feeds, L = s.latency, B = s.balances || {};
   pairs($("sb"), [
     ["Fills", S.b_fills], ["Fully hedged", S.b_hedged],
@@ -124,6 +126,8 @@ function render(s) {
     bar("B unhedged", E.unhedged, C.unhedged) + bar("C liability", E.c_liability, C.c_liability) +
     `<div>Day P&amp;L<br><b class="${sgn(E.day_pnl)}">${usd(E.day_pnl)}</b> / stop −$${C.day_loss}</div>` +
     `<div>Per order<br><b>${usd(C.per_order)}</b></div>` +
+    `<div>SX cash room<br><b class="${(s.cash.sx_room ?? 1) < 5 ? "neg" : ""}">${s.cash.sx_room == null ? "∞" : usd(s.cash.sx_room)}</b><br><span class="muted">${esc(s.cash.source)}</span></div>` +
+    `<div>PM cash room<br><b class="${(s.cash.pm_room ?? 1) < 5 ? "neg" : ""}">${s.cash.pm_room == null ? "∞" : usd(s.cash.pm_room)}</b></div>` +
     `<div>Marked total<br><b class="${sgn(S.mark_total)}">${usd(S.mark_total)}</b></div>`;
   pairs($("feeds"), [
     ["SX available", usd(B.sx_available)], ["SX escrowed", usd(B.sx_escrowed)], ["PM USDC", usd(B.pm_usdc)],

@@ -39,22 +39,58 @@ from .risk import Caps
 from .sx_account import AccountStream, SimSx
 from .ui import PAGE
 
+# Presets fill every setting the command line leaves unset.
+PRESETS: dict[str, dict] = {
+    # $100 account, both strategies (owner, 2026-11-30)
+    "standard": {
+        "strategies": "BC",
+        "cap_total": 100.0,
+        "cap_order": 10.0,
+        "cap_event": 25.0,
+        "cap_unhedged": 10.0,
+        "cap_c": 40.0,
+        "day_loss": 20.0,
+        "b_max_q": 0.98,
+        "min_stake": 0.0,
+        "sx_bankroll": None,
+        "pm_bankroll": None,
+    },
+    # $15 on each venue (owner, 2026-11-30): B only, $5 orders (SX's own minimum is $1). The total cap
+    # bounds SX stakes + hedge cost together, so neither $15 balance can be overrun;
+    # q <= 0.65 keeps one fill's hedge (about $5 x q/(1-q)) under ~$10. Shadow simulates
+    # the two $15 bankrolls; live sizes from the real balances.
+    "micro": {
+        "strategies": "B",
+        "cap_total": 25.0,
+        "cap_order": 5.0,
+        "cap_event": 10.0,
+        "cap_unhedged": 5.0,
+        "cap_c": 0.0,
+        "day_loss": 5.0,
+        "b_max_q": 0.65,
+        "min_stake": 5.0,
+        "sx_bankroll": 15.0,
+        "pm_bankroll": 15.0,
+    },
+}
 
-def args() -> argparse.Namespace:
+
+def args(argv: list[str] | None = None) -> argparse.Namespace:
     a = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     a.add_argument("--mode", choices=["shadow", "live"], default="shadow")
-    a.add_argument("--strategies", default="BC", help="B, C or BC")
+    a.add_argument("--preset", choices=sorted(PRESETS), default="standard")
+    a.add_argument("--strategies", help="B, C or BC (preset)")
     a.add_argument("--state", default="/var/lib/sx-live")
     a.add_argument("--host", default="127.0.0.1")
     a.add_argument("--port", type=int, default=8093)
-    a.add_argument("--cap-total", type=float, default=100.0)
-    a.add_argument("--cap-order", type=float, default=10.0)
-    a.add_argument("--cap-event", type=float, default=25.0)
-    a.add_argument("--cap-unhedged", type=float, default=10.0)
-    a.add_argument("--cap-c", type=float, default=40.0)
-    a.add_argument("--day-loss", type=float, default=20.0)
+    for flag in ("cap-total", "cap-order", "cap-event", "cap-unhedged", "cap-c", "day-loss"):
+        a.add_argument(f"--{flag}", type=float, help="(preset)")
+    a.add_argument("--b-max-q", type=float, help="B: highest q quoted (preset)")
+    a.add_argument("--min-stake", type=float, help="floor per SX order in USDC (preset)")
+    a.add_argument("--sx-bankroll", type=float, help="shadow: simulated SX USDC (preset)")
+    a.add_argument("--pm-bankroll", type=float, help="shadow: simulated Polymarket USDC (preset)")
     a.add_argument("--theta-b", type=float, default=0.01)
     a.add_argument("--theta-c", type=float, default=0.005)
     a.add_argument("--ahead-h", type=float, default=8.0)
@@ -65,7 +101,11 @@ def args() -> argparse.Namespace:
     a.add_argument(
         "--start-killed", action="store_true", help="start with quoting off (arm on the panel)"
     )
-    return a.parse_args()
+    ns = a.parse_args(argv)
+    for k, v in PRESETS[ns.preset].items():
+        if getattr(ns, k) is None:
+            setattr(ns, k, v)
+    return ns
 
 
 async def serve(engine: Engine, host: str, port: int) -> None:
@@ -123,7 +163,15 @@ async def run(a: argparse.Namespace) -> None:
     state.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240 (once, at start)
     caps = Caps(a.cap_total, a.cap_order, a.cap_event, a.cap_unhedged, a.cap_c, a.day_loss)
     params = Params(
-        theta_b=a.theta_b, theta_c=a.theta_c, c_ahead_h=a.ahead_h, strategies=a.strategies.upper()
+        theta_b=a.theta_b,
+        theta_c=a.theta_c,
+        c_ahead_h=a.ahead_h,
+        strategies=a.strategies.upper(),
+        preset=a.preset,
+        b_max_q=a.b_max_q,
+        min_stake=a.min_stake,
+        sx_bankroll=a.sx_bankroll,
+        pm_bankroll=a.pm_bankroll,
     )
     ledger = Ledger(str(state / f"{a.mode}.sqlite"))
     api_key = os.environ.get("SX_API_KEY", "")
@@ -202,7 +250,10 @@ async def run(a: argparse.Namespace) -> None:
     sx_books.on_change = engine.on_sx_change
     if a.start_killed and not engine.killed:
         await engine.kill("started with --start-killed")
-    engine.log("start", f"mode={a.mode} strategies={params.strategies} caps={caps.__dict__}")
+    engine.log(
+        "start",
+        f"mode={a.mode} preset={a.preset} strategies={params.strategies} caps={caps.__dict__} b_max_q={a.b_max_q} bankrolls(shadow)={a.sx_bankroll}/{a.pm_bankroll}",
+    )
 
     await catalog.refresh(http)
     engine.index()

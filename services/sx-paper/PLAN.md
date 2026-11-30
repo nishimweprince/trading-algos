@@ -285,6 +285,11 @@ verdicts are still written here on 2026-12-07.
   from the public tape at 25% capture and hedged by walking the live Polymarket asks. It does
   not model queue position.
 - **Deferred:** M3/M4 (strategy A) run in shadow only, after go-live.
+- **Micro preset (owner, 2026-11-30, after this section was written):** with $15 on each
+  venue, `--preset micro` runs B only. Caps: $5 orders (also the floor), $25 total, $10 per
+  event, $5 unhedged, a −$5 daily stop, and q ≤ 0.65. Orders are sized to the free USDC on
+  both venues, including reserves for resting orders and their hedges. B never posts an
+  order whose fill would be too small to hedge. SX's mainnet minimum is $1 (metadata), not $5.
 - **Runbook:** [deploy/DUBLIN.md](deploy/DUBLIN.md).
 
 ## 3. Layout
