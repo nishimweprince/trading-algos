@@ -1,5 +1,7 @@
 #include "cmb/rel/worlds.hpp"
 
+#include <atomic>
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -193,7 +195,22 @@ bool fair_price_settlement(const std::string& rules) {
   return t.find("fair price") != std::string::npos || t.find("fair market price") != std::string::npos;
 }
 
+namespace {
+std::atomic<bool> g_fair_coherent{false};
+}  // namespace
+
+void set_fair_price_coherent(bool on) noexcept { g_fair_coherent = on; }
+bool fair_price_coherent() noexcept { return g_fair_coherent; }
+
 bool add_void_world(const std::vector<const std::string*>& rules, WorldSet& worlds) {
+  if (fair_price_coherent()) {
+    bool any_fair = false, all_open = true;
+    for (const auto* r : rules) {
+      any_fair = any_fair || fair_price_settlement(*r);
+      if (mentions_no_result(*r) && !fair_price_settlement(*r) && no_result_value(*r) != kFree) all_open = false;
+    }
+    if (any_fair && all_open) return false;  // coherent fair prices: a mix of played worlds
+  }
   bool any = false;
   std::vector<double> world(rules.size(), kFree);
   for (std::size_t i = 0; i < rules.size(); ++i) {

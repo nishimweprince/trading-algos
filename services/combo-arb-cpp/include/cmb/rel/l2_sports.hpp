@@ -74,6 +74,15 @@ Block grid_block(Layer layer, std::string id, std::vector<const model::Contract*
 // One block per match (contracts sharing an event_id with a parseable title).
 std::vector<Block> build_l2(const std::vector<model::Contract>& contracts, const GridLimits& limits = {});
 
+// L2 for Kalshi game series (2026-11-30). Markets of one game share the event
+// ticker's suffix (KXNFLSPREAD-26NOV30CARTB, KXNFLTOTAL-26NOV30CARTB, …).
+// Soccer (90 minutes + stoppage) goes on the goals grid above. NFL, NCAAF,
+// NBA, WNBA and NCAA basketball full-game markets (overtime included) go on a
+// grid of cells of home margin M = H − A and total T = H + A, cut at the
+// markets' own lines; a payoff the cell does not determine is kFree. NHL is
+// left out (its shootout counts as a goal in some series only).
+std::vector<Block> build_l2_kalshi(const std::vector<model::Contract>& contracts, const GridLimits& limits = {});
+
 // Pairwise implications and exclusions implied by a block's worlds (for the
 // catalog report and the historical check). Conservative over kFree.
 std::vector<Relation> derive_pairwise(const Block& block);

@@ -259,7 +259,8 @@ void Replay::install(std::vector<model::Contract> contracts, std::vector<rel::Bl
   r.tags("", "", "", "", "")
       .integer("contracts", static_cast<std::int64_t>(catalog_.size()))
       .integer("blocks", static_cast<std::int64_t>(detector_.blocks().size()))
-      .integer("skipped_blocks", static_cast<std::int64_t>(detector_.stats().skipped_blocks - skipped_before));
+      .integer("skipped_blocks", static_cast<std::int64_t>(detector_.stats().skipped_blocks - skipped_before))
+      .str("kalshi_fair_price", rel::fair_price_coherent() ? "coherent" : "free");
   if (journal_) journal_->write(r, now_);
 }
 

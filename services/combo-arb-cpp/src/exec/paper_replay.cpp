@@ -19,6 +19,9 @@ PaperReplay::PaperReplay(const Config& c, io::Journal* journal)
       modes_(modes_or_throw(c)),
       kill_(c.str("CMB_STATE_DIR", "")),
       risk_(risk::load_limits(c), &kill_) {
+  // How Kalshi "fair price" cancellation worlds are modelled (worlds.hpp); the
+  // journal's catalog_build line records it.
+  rel::set_fair_price_coherent(c.str("CMB_KALSHI_FAIR_PRICE", "free") == "coherent");
   const PaperConfig pc = load_paper_config(c);
   sims_[0] = std::make_unique<PaperSim>(FillModel::instant, pc, detector_, &instant_ledger_, journal, nullptr);
   sims_[1] = std::make_unique<PaperSim>(FillModel::delayed, pc, detector_, &detector_.ledger(), journal, &risk_);
