@@ -189,6 +189,18 @@ def as_dict(data) -> dict | None:
     return None
 
 
+def merge_catalog(fetched: dict, failed: set[str], prev: dict) -> dict:
+    """The new event set: what the leagues returned, plus the previous events of leagues
+    whose request failed (an API error must not unsubscribe a live game). A league that
+    answered with nothing in the window drops its events, so an empty night unsubscribes
+    everything instead of keeping the last game forever (fixed 2026-11-30)."""
+    out = dict(fetched)
+    for ev, e in prev.items():
+        if e["league"] in failed and ev not in out:
+            out[ev] = e
+    return out
+
+
 class _ClientEvents(ClientEventHandler):
     def __init__(self, rec: Recorder, idx: int) -> None:
         self.rec, self.idx = rec, idx
@@ -288,6 +300,7 @@ class Recorder:
                 if lg.get("label") in SX_LEAGUE_TO_PM_SERIES and lg.get("sportId") == want:
                     self.league_ids[lg["leagueId"]] = lg["label"]
         events: dict[str, dict] = {}
+        failed: set[str] = set()
         for lid, label in self.league_ids.items():
             try:
                 key = None
@@ -311,9 +324,9 @@ class Recorder:
                     if not key or not d.get("markets"):
                         break
             except Exception as e:
+                failed.add(label)
                 print(f"catalog {label}: {type(e).__name__}: {e}", flush=True)
-        if not events:  # API outage: keep what we have
-            return
+        events = merge_catalog(events, failed, self.events)
         stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
         (self.root / f"catalog-{stamp}.json").write_text(json.dumps(events))
         gone = [ev for ev in self.events if ev not in events]
@@ -326,7 +339,8 @@ class Recorder:
         self.last["catalog"] = time.time()
         n_mk = sum(len(e["markets"]) for e in events.values())
         print(
-            f"catalog: {len(events)} events, {n_mk} markets (+{len(new)} -{len(gone)})",
+            f"catalog: {len(events)} events, {n_mk} markets (+{len(new)} -{len(gone)})"
+            f"{f', {len(failed)} leagues failed (kept)' if failed else ''}",
             flush=True,
         )
 
@@ -522,7 +536,7 @@ async function tick(){const s=await (await fetch("api/status")).json();const h=s
 document.getElementById("sub").textContent=`${s.build} · ${s.run_dir} · started ${new Date(s.started*1000).toISOString().slice(0,16)}Z`;
 const rows=[["Clients up",`${h.clients_up} / ${h.clients}`,h.clients_up===h.clients?"good":"bad"],
 ["Events subscribed",`${h.subscribed} / ${h.events} (${h.markets} markets)`,h.subscribed===h.events?"good":"bad"],
-["Last publication",`${f(h.pub_age_s,1)} s ago`,h.pub_age_s<120?"good":"bad"],
+["Last publication",h.events===0?`idle: no games in the window (last ${f(h.pub_age_s)} s ago)`:`${f(h.pub_age_s,1)} s ago`,h.events===0?"":(h.pub_age_s<120?"good":"bad")],
 ["Publications / min",f(h.pubs_per_min)],["Publications",`${st.pubs} (stale ${st.pubs_stale}, bad ${st.pubs_bad})`],
 ["REST seeds",`${st.snaps} (errors ${st.snap_errors}, queue ${h.seed_queue})`],
 ["Recovered resubscribes",st.recovered],["Connects / disconnects",`${st.connects} / ${st.disconnects}`],

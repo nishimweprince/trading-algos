@@ -72,3 +72,15 @@ def test_delta_rows_replay_to_full_books():
     assert "o1" in written[200]  # keyframe at the hour change
     for (_r, o1, _), full in zip(replay_levels(written), truth, strict=True):
         assert o1 == full
+
+
+def test_merge_catalog_drops_quiet_leagues_keeps_failed_ones():
+    from sx_paper.books.recorder import merge_catalog
+
+    prev = {"L1": {"league": "NBA"}, "L2": {"league": "EPL"}}
+    # every league answered, nothing in the window: everything is dropped
+    assert merge_catalog({}, set(), prev) == {}
+    # EPL's request failed: its live game stays subscribed, NBA's finished game goes
+    assert merge_catalog({}, {"EPL"}, prev) == {"L2": {"league": "EPL"}}
+    new = {"L3": {"league": "NBA"}}
+    assert merge_catalog(new, {"EPL"}, prev) == {"L3": {"league": "NBA"}, "L2": {"league": "EPL"}}
