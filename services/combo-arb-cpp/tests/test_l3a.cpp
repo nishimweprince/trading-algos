@@ -48,6 +48,8 @@ Contract kalshi(const std::string& key, const std::string& st, double strike, st
   c.end_unix = close;
   c.event_id = event;
   c.settlement_sources = {"CF Benchmarks"};
+  c.rules = std::string("If the price is ") + (st == "greater" ? "above " : "below ") + std::to_string(strike) +
+            ", then the market resolves to Yes.";
   return c;
 }
 bool has_rel(const std::vector<Relation>& rs, const std::string& a, const std::string& b) {
@@ -189,4 +191,28 @@ CMB_TEST(l3a_kalshi_spread_teams_are_separate_ladders) {
   require(has_rel(rs, "BKN10", "BKN7"), "same team: by > 9.5 implies by > 6.5");
   require(!has_rel(rs, "OKC11", "BKN10") && !has_rel(rs, "OKC11", "BKN7") && !has_rel(rs, "BKN10", "OKC11"),
           "no ladder across teams");
+}
+
+// Kalshi labels "exactly N" buckets "less" with floor = cap = N, and some "less"
+// markets read "above": neither may form a ladder (2026-11-30 false relations).
+CMB_TEST(l3a_kalshi_rule_text_must_agree_with_strike_type) {
+  const std::int64_t close = T0 + DAY;
+  auto exact = [&](const std::string& key, double n) {
+    Contract c = kalshi(key, "less", n, close, "KXSTARSHIPSPACE-26");
+    c.series = "KXSTARSHIPSPACE";
+    c.floor_strike = n;
+    c.has_floor = true;
+    c.rules = "If exactly " + std::to_string(static_cast<int>(n)) + " Starship launches reach Space in 2026, then the market resolves to Yes.";
+    return c;
+  };
+  std::vector<Contract> cs = {exact("S4", 4), exact("S5", 5), exact("S8", 8)};
+  require(l3a_relations(cs, {}).empty(), "exactly-N buckets: no ladder");
+  auto opposite = [&](const std::string& key, double x) {
+    Contract c = kalshi(key, "less", x, close, "KXPOPVOTEMOVD-28");
+    c.series = "KXPOPVOTEMOVD";
+    c.rules = "If a member of the democratic party wins the popular vote by a margin above " + std::to_string(x) + "%, then the market resolves to Yes.";
+    return c;
+  };
+  std::vector<Contract> os = {opposite("D1", 1), opposite("D2", 2), opposite("D3", 3)};
+  require(l3a_relations(os, {}).empty(), "less with 'above' wording: no ladder");
 }

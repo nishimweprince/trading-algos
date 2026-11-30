@@ -78,6 +78,25 @@ std::optional<Measure> parse_measure(const model::Contract& c, std::string& why)
       why = "kalshi strike_type " + c.strike_type;
       return std::nullopt;
     }
+    // strike_type alone is not trusted (2026-11-30 sweep of 49k markets): "exactly
+    // N" buckets come as "less" with floor = cap = N (KXSTARSHIPSPACE, a false
+    // ladder that acted in paper), and some "less" markets read "above". The rule
+    // text must say the same direction, and nothing of a bucket.
+    {
+      const std::string primary = lower(c.rules.substr(0, c.rules.find('\n')));
+      static const std::regex up(R"(\b(above|more than|over|at least|exceeds?|greater than|or more|higher than)\b)");
+      static const std::regex down(R"(\b(below|less than|under|fewer than|at most|or less|lower than)\b)");
+      static const std::regex bucket(R"(\b(exactly|between)\b)");
+      const bool u = std::regex_search(primary, up), d = std::regex_search(primary, down);
+      if ((c.has_floor && c.has_cap) || std::regex_search(primary, bucket)) {
+        why = "kalshi bucket, not a ladder";
+        return std::nullopt;
+      }
+      if (m.kind == MeasureKind::close_above ? !(u && !d) : !(d && !u)) {
+        why = "kalshi rule text does not say " + c.strike_type;
+        return std::nullopt;
+      }
+    }
     // The subject is part of the ladder: one Kalshi event can hold several
     // (a spread event has "Brooklyn wins by over 9.5" AND "Oklahoma City wins by
     // over 10.5", which are exclusive, not nested; 2026-11-30, exposed once fair
