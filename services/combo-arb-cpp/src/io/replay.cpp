@@ -301,11 +301,18 @@ void Replay::apply_book(const ReplayEvent& ev) {
     // disagreement into a run of them until the next snapshot.
     if (!book.has_snapshot()) {
       ++book_unchecked;
-    } else if (book.check_reported(ev.bid, ev.ask)) {
-      ++book_agree;
     } else {
-      ++book_disagree;
-      if (resnap.size() < 100000) resnap.push_back(ev.id);  // the live app asks the venue for a fresh snapshot
+      std::vector<std::pair<Side, int>> dropped;
+      switch (book.reconcile_reported(ev.bid, ev.ask, &dropped)) {
+        case 0: ++book_agree; break;
+        case 1:
+          ++book_repaired;
+          for (const auto& [s, key] : dropped) display(s, key, 0);
+          break;
+        default:
+          ++book_disagree;
+          if (resnap.size() < 100000) resnap.push_back(ev.id);  // the live app asks the venue for a fresh snapshot
+      }
     }
   }
   detector_.touch(ev.id, best_changed);

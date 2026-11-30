@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 // One YES-equivalent L2 book. Price keys are ticks of 0.0001 as in pkm, but the
@@ -46,6 +47,13 @@ class Book final {
   // Compares our best with the venue's reported best (Polymarket best fields).
   // A mismatch invalidates the book; returns whether they agreed.
   bool check_reported(std::optional<double> best_bid, std::optional<double> best_ask) noexcept;
+  // Like check_reported, but first drops our levels that are better than the
+  // venue's reported best (levels the venue no longer counts; Polymarket
+  // 2026-11-30: 98% of mismatches were such stale 5-share levels). Only a
+  // venue best we lack still invalidates. Returns 0 agreed, 1 repaired, 2 invalidated.
+  // `trimmed` gets each dropped level (side, key) so the ledgers can zero it.
+  int reconcile_reported(std::optional<double> best_bid, std::optional<double> best_ask,
+                         std::vector<std::pair<Side, int>>* trimmed = nullptr);
 
   [[nodiscard]] bool has_snapshot() const noexcept { return snapshot_; }
   [[nodiscard]] std::int64_t exch_ns() const noexcept { return exch_ns_; }
@@ -60,6 +68,7 @@ class Book final {
   [[nodiscard]] Quote quote() const noexcept;
 
   std::uint64_t agreements = 0;
+  std::uint64_t repairs = 0;
   std::uint64_t disagreements = 0;
 
  private:

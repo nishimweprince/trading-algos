@@ -570,6 +570,7 @@ std::string LiveApp::status_json() {
                     std::to_string(books) + ",\"books_valid\":" + std::to_string(valid) +
                     ",\"book_agree\":" + std::to_string(engine_->book_agree) +
                     ",\"book_unchecked\":" + std::to_string(engine_->book_unchecked) +
+                    ",\"book_repaired\":" + std::to_string(engine_->book_repaired) +
                     ",\"resnaps\":" + std::to_string(resnaps_sent_) +
                     ",\"book_disagree\":" + std::to_string(engine_->book_disagree) +
                     ",\"eval_us\":{\"p50\":" + io::fmt(lat.percentile_us(0.5)) + ",\"p99\":" +
