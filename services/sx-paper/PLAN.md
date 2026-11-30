@@ -10,7 +10,8 @@ kept in separate ledgers:
   after the fill. It is therefore a separate study with its own pre-registered gate (M0,
   M5) and never counts toward A's P&L.
 
-Nothing in this package signs or sends an order. Status: 2026-11-28. Probe built; history
+Only `sx_paper.live` (§2.7, `sxp-live`) signs or sends orders; everything else is
+read-only. Status: 2026-11-30, live trader built (§2.7). 2026-11-28: Probe built; history
 screen run; live recorder validated on a 45-minute sample. Scanner core (guarantee,
 detector, executor) built and tested offline.
 
@@ -255,6 +256,37 @@ one-sided exposure per game: the page shows capital at risk and the largest even
 **On PASS:** pre-register settlement-P&L tracking and inventory limits before any paper
 trading on the SX book. **On FAIL:** drop C.
 
+### 2.7 LIVE without the gates (owner's decision, 2026-11-30)
+
+The owner chose to go live on 2026-11-30 with a small account, before the B (θ 1¢) and C gates
+are scored on 2026-12-07. This is a business decision, not a gate result: the evidence so
+far is the window-4 and window-6 pilots (B in-play +1.36¢ and +1.95¢ at θ 1¢) and C's dry
+run (−0.61¢ CLV on 38 fills). The pre-registered windows keep running untouched, and their
+verdicts are still written here on 2026-12-07.
+
+- **What trades:** B in-play only (hedged on Polymarket at once) and C pregame only (unhedged),
+  in every mapped league. Both run the pre-registered rules unchanged (θ 1¢ for B; θ 0.5¢,
+  spread ≤ 2¢ and gap ≤ 5¢ for C). B adds C's 5¢ gap guard. Both outcomes of a market may be
+  quoted, and the two strategies never quote the same market at the same time.
+- **Caps:** open capital $100 (worst case, resting orders included); $10 per SX order (SX
+  minimum $5); $25 per event; B unhedged $10; C liability $40; daily loss −$20, which kills
+  trading.
+- **Safety:** every order is postOnly GTC, and on a restart every open SX order is cancelled
+  first. The SX heartbeat (15 s, refreshed every 5 s) cancels everything if the process dies.
+  Quoting pauses, and our orders are cancelled, when the account stream, a book feed, the
+  heartbeat or the event loop is unhealthy. The panel's kill persists across restarts.
+- **Mapping (M2-lite):** the live catalog uses the strict matcher. Both teams must match on a
+  non-generic token, and start times must agree within 15 min. This fixes the window-6 mismap
+  (`L21064873`). Quarter and whole lines stay unmapped. The probe keeps the old matcher, so
+  window 7 is unchanged.
+- **Accounting:** live P&L **never counts toward any gate**. It goes in its own ledger
+  (`/var/lib/sx-live/live.sqlite`). Shadow runs use `shadow.sqlite`.
+- **Shadow (M5-lite):** `--mode shadow` runs the same engine with simulated SX orders, filled
+  from the public tape at 25% capture and hedged by walking the live Polymarket asks. It does
+  not model queue position.
+- **Deferred:** M3/M4 (strategy A) run in shadow only, after go-live.
+- **Runbook:** [deploy/DUBLIN.md](deploy/DUBLIN.md).
+
 ## 3. Layout
 
 ```
@@ -271,6 +303,9 @@ src/sx_paper/
   probe/         history screen, live recorder + status page (pk-pmus design), report (M0)
   venues/        sx-paper-venues: Kalshi, Polymarket US, Polymarket, Matchbook, Smarkets,
                  SX tape adapters; cross-venue catalog; window and hedge scoring (VENUES.md)
+  live/          sxp-live (§2.7): SX order signing (EIP-712), cancels, heartbeat, account
+                 stream; Polymarket FAK hedges; B + C engine; caps; ledger; panel :8093;
+                 sxp-live-smoke
 tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ reject, leg break)
 ```
 
@@ -284,8 +319,8 @@ tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ rej
 | M2 | Mapper rule checks: void rules per league, soccer 90-minute text, overtime, and SX quarter and whole lines (split or push) | M1 | Every admitted pair has a rules hash on both legs |
 | M3 | Strategy A offline: detector over the recorded books; windows per game, duration, G at depth, G after the SX delay | M1–M2 | Window stats by relation |
 | M4 | Strategy A shadow: `SimExecutor` live and in nightly replay; spec parameter sweep; spec acceptance gates | M3 | Spec gates |
-| M5 | Strategy B paper on the real SX book: queue position from `orderbook_v3`, our quote's price/time priority, fills from the tape, hedge on recorded Polymarket books | M0 PASS, M1 | Second PREREG (written before M5 starts) |
-| M6 | Live micro, $100 episode cap, NBA first; maker heartbeat (`POST /heartbeat/v3`) armed | Gates; Polymarket from an unblocked host (Dublin) | Spec gates live |
+| M5 | **M5-lite built 2026-11-30:** `sxp-live --mode shadow` (tape fills, no queue model). Full M5: strategy B paper on the real SX book: queue position from `orderbook_v3`, our quote's price/time priority, fills from the tape, hedge on recorded Polymarket books | M0 PASS, M1 | Second PREREG (written before M5 starts) |
+| M6 | Live micro, $100 episode cap; maker heartbeat (`POST /heartbeat/v3`) armed. **Built 2026-11-30 (§2.7), live before the gates by owner's decision:** B + C, every mapped league, $100 / $10 | Polymarket from an unblocked host (Dublin) | Spec gates live |
 
 ## 5. Risks
 
@@ -295,6 +330,11 @@ tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ rej
   Polymarket is on Polygon. Each hedge pair locks collateral on both until settlement.
 - **Polymarket orders are geoblocked from the US and France** (memory: Contabo FR is
   blocked; Ashburn is close-only). The hedge leg must run from an unblocked host.
+- **Keys on a host (§2.7).** The SX and Polymarket signer keys sit in `/etc/sx-live.env`
+  (root, 600) on the Dublin host. Each venue holds only the small trading balance.
+- **Heartbeat and cancel-after-match.** An in-play taker order inside its delay still matches
+  after we cancel (`CANCEL_AFTER_MATCH`). The engine treats such an order as filled and hedges
+  the fill when it arrives.
 - **Tape lag of about 3 s.** Live, the maker learns of a fill from the account channel
   (`account:fills_v3`), not the public tape. The probe uses the tape's server
   timestamps, so the lag does not bias it.

@@ -1,7 +1,9 @@
 # sx-paper
 
-Paper trading on SX Bet, with Polymarket (international) as the hedge venue.
-Read-only on both venues; nothing here signs or sends an order. See [PLAN.md](PLAN.md).
+Paper trading on SX Bet, with Polymarket (international) as the hedge venue. See
+[PLAN.md](PLAN.md). Everything is read-only on both venues **except `sx_paper.live`**
+(`sxp-live`), which trades strategies B and C with real money from the Dublin host
+([deploy/DUBLIN.md](deploy/DUBLIN.md), PLAN §2.7).
 
 ## Probe (M0): maker or taker?
 
@@ -101,6 +103,18 @@ Current M0 window: see PLAN.md §2.3b (window 7, θ 1¢).
 **Restarting `sx-paper-probe` during the 7-day M0 window restarts the window**
 (pre-registration). `sx-paper-venues` can be restarted freely. To turn Smarkets on, add
 `SMARKETS_SESSION=...` to `/etc/sx-paper.env` and restart `sx-paper-venues` only.
+
+## Live trader (sxp-live, PLAN §2.7)
+
+```bash
+uv run --package sx-paper sxp-live --mode shadow --state data/live   # no orders; fills from the tape
+uv run --package sx-paper sxp-live-smoke                              # real accounts, no position taken
+uv run --package sx-paper sxp-live --mode live --state /var/lib/sx-live
+```
+
+The panel is at http://127.0.0.1:8093/. Kill and Arm need `SX_LIVE_UI_TOKEN`. The secrets,
+host setup and go-live steps are in [deploy/DUBLIN.md](deploy/DUBLIN.md). Shadow runs without
+`SX_API_KEY` too, but then it skips the SX books, so quotes ignore SX's best price.
 
 ## Tests
 

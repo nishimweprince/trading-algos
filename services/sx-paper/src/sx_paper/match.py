@@ -98,18 +98,43 @@ def _tokens(name: str) -> set[str]:
     return {w for w in s.split() if w not in _STOP and len(w) > 1}
 
 
-def name_score(a: str, b: str) -> float:
-    """Share of the shorter name's tokens found in the other (prefix match >= 4 chars counts)."""
+# Words many team names share. In strict mode (live trading) a match must rest on at least
+# one token outside this set: "Tarleton St" vs "Grambling St" and "Texas Southern" vs
+# "Southern Miss" scored 0.5 on "st" / "southern" alone and mapped the wrong game
+# (window 6, L21064873, a fake +14-42c edge).
+GENERIC = {
+    "st", "state", "saint", "san", "santa", "southern", "northern", "eastern", "western",
+    "north", "south", "east", "west", "central", "city", "united", "utd", "tech", "college",
+    "new", "real", "sporting", "athletic", "atletico", "inter", "union", "town", "county",
+    "rovers", "wanderers", "albion", "athletico", "dynamo", "dinamo", "olympique", "racing",
+    "deportivo", "lions", "bulls", "miami", "texas", "carolina", "florida", "georgia",
+    "kentucky", "michigan", "ohio", "illinois", "indiana", "louisiana", "mississippi",
+    "tennessee", "virginia", "washington", "kansas", "oklahoma", "arizona", "colorado",
+    "nevada", "utah", "oregon", "iowa", "missouri", "alabama", "arkansas", "california",
+    "connecticut", "maryland", "massachusetts", "minnesota", "nebraska", "wisconsin",
+    "york", "los", "las", "la", "le", "el", "al", "us", "ud", "sd", "fc", "am",
+}
+
+
+def name_score(a: str, b: str, strict: bool = False) -> float:
+    """Share of the shorter name's tokens found in the other (prefix match >= 4 chars counts).
+
+    strict: 0 unless at least one matched token is not in GENERIC, whenever either name has
+    a non-generic token ("Texas Southern" vs "Southern Miss" matches only on "southern").
+    """
     ta, tb = _tokens(a), _tokens(b)
     if not ta or not tb:
         return 0.0
-    hit = 0
+    hit, hit_specific = 0, 0
     small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
     for w in small:
         if w in big or (
             len(w) >= 4 and any(x.startswith(w) or w.startswith(x) for x in big if len(x) >= 4)
         ):
             hit += 1
+            hit_specific += w not in GENERIC
+    if strict and hit_specific == 0 and any(w not in GENERIC for w in ta | tb):
+        return 0.0
     return hit / len(small)
 
 
@@ -191,19 +216,25 @@ def group_games(events: list[dict], parse_ts) -> list[PmGame]:
 
 
 def find_game(
-    sx_team1: str, sx_team2: str, game_time: float, games: list[PmGame], max_dt_s: float = 2700
+    sx_team1: str,
+    sx_team2: str,
+    game_time: float,
+    games: list[PmGame],
+    max_dt_s: float = 2700,
+    strict: bool = False,
 ) -> PmGame | None:
     """The PM game whose teams both match and whose start is within max_dt_s.
 
-    None if there is no such game or the best match is a tie.
+    None if there is no such game or the best match is a tie. strict (live trading): each
+    team must match on a non-generic token (see GENERIC).
     """
     best, best_s, tie = None, 0.0, False
     for g in games:
         if abs(g.start - game_time) > max_dt_s:
             continue
         a, b = g.teams
-        s1 = min(name_score(sx_team1, a), name_score(sx_team2, b))
-        s2 = min(name_score(sx_team1, b), name_score(sx_team2, a))
+        s1 = min(name_score(sx_team1, a, strict), name_score(sx_team2, b, strict))
+        s2 = min(name_score(sx_team1, b, strict), name_score(sx_team2, a, strict))
         s = max(s1, s2)
         if s < MIN_SCORE:
             continue
@@ -286,15 +317,25 @@ def map_leg(leg: SxLeg, game: PmGame) -> Mapped | None:
     return None
 
 
-def map_sx_market(market: dict, games: list[PmGame]) -> list[dict]:
+def map_sx_market(
+    market: dict, games: list[PmGame], strict: bool = False, max_dt_s: float = 2700
+) -> list[dict]:
     """Both outcomes of an SX market object (GET /markets/active) mapped to Polymarket.
 
     Returns 0-2 rows {marketHash, outcome_one, token_x, token_not_x, pm_type, delay_s}.
+    strict / max_dt_s: the live trader's tighter game match (the probe keeps the defaults).
     """
     gt = market.get("gameTime")
     if gt is None:
         return []
-    game = find_game(market.get("teamOneName", ""), market.get("teamTwoName", ""), float(gt), games)
+    game = find_game(
+        market.get("teamOneName", ""),
+        market.get("teamTwoName", ""),
+        float(gt),
+        games,
+        max_dt_s=max_dt_s,
+        strict=strict,
+    )
     if not game:
         return []
     out = []

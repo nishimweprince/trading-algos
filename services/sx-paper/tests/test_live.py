@@ -1,0 +1,308 @@
+"""sx-live: signing, ladder, caps, strict mapping, and the engine against fake venues."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+from eth_account import Account
+from eth_account.messages import encode_typed_data
+
+from sx_paper.live import risk
+from sx_paper.live.engine import Engine, Params, solve_limit
+from sx_paper.live.feeds import PmBook, PmBooks
+from sx_paper.live.ledger import Ledger
+from sx_paper.live.pm_trade import HedgeFill
+from sx_paper.live.sx_account import SimSx
+from sx_paper.live.sx_trade import NewOrder, SxTrader, odds_raw, order_digest, typed_order
+from sx_paper.maker import min_quote
+from sx_paper.match import PmGame, find_game, name_score
+from sx_paper.sx_book import SxBook
+from sx_paper.units import ODDS_SCALE
+
+KEY = "0x" + "11" * 32
+DOMAIN = {
+    "name": "OBv3 Escrow",
+    "version": "1",
+    "chainId": 4162,
+    "verifyingContract": "0x890482680C3a0116aBB003B17e7D694D13a6c1eB",
+}
+STEP = 125 * 10**15
+
+
+# ---------------------------------------------------------------- signing / ladder
+def _trader() -> SxTrader:
+    t = SxTrader("k", KEY)
+    t.domain = DOMAIN
+    t.base_token = "0x6629Ce1Cf35Cc1329ebB4F63202F3f197b3F050B"
+    return t
+
+
+def test_signature_recovers_maker_and_digest_matches():
+    t = _trader()
+    o = t.build(NewOrder("0x" + "ab" * 32, False, 0.48875, 7.5, 1_900_000_000, "B1"))
+    assert o["maker"] == Account.from_key(KEY).address
+    assert o["totalBetSize"] == "7500000"
+    assert int(o["percentageOdds"]) % STEP == 0
+    assert o["salt"].isdigit()  # uint256 as a decimal string
+    assert o["timeInForce"] == "GTC" and o["postOnly"] is True
+    msg = encode_typed_data(full_message=typed_order(o, DOMAIN))
+    assert Account.recover_message(msg, signature=o["orderSignature"]) == o["maker"]
+    assert order_digest(o, DOMAIN).startswith("0x") and len(order_digest(o, DOMAIN)) == 66
+
+
+def test_odds_ladder():
+    assert odds_raw(0.40) == 40 * 10**18
+    assert odds_raw(0.401) == 40125 * 10**15  # up
+    assert odds_raw(0.401, up=False) == 40 * 10**18
+    for p in (0.01, 0.33333, 0.5, 0.87654):
+        assert odds_raw(p) % STEP == 0 and odds_raw(p, up=False) % STEP == 0
+    with pytest.raises(ValueError):
+        odds_raw(1.0)
+
+
+def test_maker_odds_never_worse_than_q():
+    t = _trader()
+    for q in (0.25125, 0.5, 0.61375):
+        o = t.build(NewOrder("0x" + "cd" * 32, True, 1 - q, 5, 1_900_000_000, "x"))
+        assert 1 - int(o["percentageOdds"]) / ODDS_SCALE >= q - 1e-12
+
+
+# ---------------------------------------------------------------- mapping
+def test_strict_rejects_generic_word_match():
+    # window 6 mismap: SX Tarleton St v Texas Southern -> PM Grambling St v Southern Miss
+    assert name_score("Tarleton St", "Grambling St") == 0.5
+    assert name_score("Tarleton St", "Grambling St", strict=True) == 0.0
+    assert name_score("Texas Southern", "Southern Miss", strict=True) == 0.0
+    wrong = PmGame(("Grambling St", "Southern Miss"), 1000.0, [])
+    assert find_game("Tarleton St", "Texas Southern", 1000.0, [wrong]) is wrong  # old behaviour
+    assert find_game("Tarleton St", "Texas Southern", 1000.0, [wrong], strict=True) is None
+    right = PmGame(("Boston Celtics", "Miami Heat"), 1000.0, [])
+    assert find_game("Boston Celtics", "Miami Heat", 1100.0, [right], 900, strict=True) is right
+    assert find_game("Boston Celtics", "Miami Heat", 3000.0, [right], 900, strict=True) is None
+
+
+# ---------------------------------------------------------------- risk
+class _O:
+    def __init__(self, event, strat, remaining):
+        self.event, self.strat, self.remaining = event, strat, remaining
+
+
+def test_caps():
+    caps = risk.Caps()
+    e = risk.exposure([_O("e1", "B", 10), _O("e1", "B", 10)], [], 0.0)
+    assert risk.allow(caps, e, "B", "e1", 10) == "per_event"
+    assert risk.allow(caps, e, "B", "e2", 10) is None
+    assert risk.allow(caps, e, "B", "e2", 11) == "per_order"
+    assert risk.fit_stake(caps, e, "B", "e1", 10) == pytest.approx(5)
+    e = risk.exposure([_O(f"e{i}", "C", 10) for i in range(4)], [], 0.0)
+    assert risk.allow(caps, e, "C", "e9", 5) == "c_liability"
+    e = risk.exposure([], [], -20.0)
+    assert risk.allow(caps, e, "B", "e1", 5) == "day_loss"
+    e = risk.exposure([_O(f"e{i}", "B", 10) for i in range(10)], [], 0.0)
+    assert risk.allow(caps, e, "B", "e99", 5) == "total"
+
+
+def test_solve_limit():
+    lim = solve_limit(0.5, 0.02)
+    assert 0.5 - lim - 0.05 * lim * (1 - lim) == pytest.approx(-0.02, abs=1e-6)
+
+
+# ---------------------------------------------------------------- engine
+MH = "0x" + "aa" * 32
+TOK = "tokX"
+
+
+class FakePm:
+    min_shares = 5.0
+
+    def __init__(self, frac=1.0, px=None):
+        self.calls, self.frac, self.px = [], frac, px
+
+    async def buy(self, token, shares, limit):
+        self.calls.append((token, shares, limit))
+        got = shares * self.frac
+        return HedgeFill(got, self.px if got else None, "pm1", "matched")
+
+
+class FakeCatalog:
+    def __init__(self, game_time):
+        self.rows = {
+            (MH, True): {
+                "marketHash": MH,
+                "outcome_one": True,
+                "token_x": TOK,
+                "token_not_x": "tokN",
+                "eventId": "ev1",
+                "gameTime": game_time,
+                "league": "NBA",
+                "label": "Celtics",
+                "teams": "Celtics v Heat",
+            }
+        }
+        self.last_ok = time.time()
+
+
+class FakeSxBooks:
+    enabled = True
+    connected = True
+    subscribed: set = set()
+    pubs = 0
+
+    def __init__(self):
+        self.books = {}
+
+
+def _engine(tmp_path, game_time, pm=None, strategies="BC"):
+    books = PmBooks()
+    b = books.books[TOK] = PmBook()
+    b.bids, b.asks, b.t_msg = {0.49: 100}, {0.50: 100}, time.time()
+    books.tokens, books.last_msg = {TOK}, time.time()
+    fills = []
+    sx = SimSx(lambda f: fills.append(f))
+    e = Engine(
+        mode="shadow",
+        sx=sx,
+        pm=pm or FakePm(px=0.50),
+        catalog=FakeCatalog(game_time),
+        pm_books=books,
+        sx_books=FakeSxBooks(),
+        account=None,
+        ledger=Ledger(str(tmp_path / "t.sqlite")),
+        caps=risk.Caps(),
+        params=Params(strategies=strategies),
+        state_dir=tmp_path,
+    )
+    e.index()
+    e.healthy = True
+    sx.on_fill = e.on_fill
+    return e, sx, b
+
+
+async def _settle():
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+def test_b_quotes_inplay_and_cancels_when_pm_moves(tmp_path):
+    async def go():
+        e, sx, b = _engine(tmp_path, time.time() - 600)
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert len(e.orders) == 1
+        o = next(iter(e.orders.values()))
+        assert o.strat == "B" and o.q >= min_quote(0.50, 0.01, 0.0) - 1e-9
+        assert 5 <= o.stake <= 10
+        b.asks = {0.56: 100}  # PM ask jumps: the quote no longer locks θ
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert o.id not in e.orders
+        assert all(x.q >= min_quote(0.56, 0.01, 0.0) - 1e-9 for x in e.orders.values())
+
+    asyncio.run(go())
+
+
+def test_b_fill_is_hedged(tmp_path):
+    async def go():
+        pm = FakePm(px=0.50)
+        e, sx, _ = _engine(tmp_path, time.time() - 600, pm)
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        o = next(iter(e.orders.values()))
+        sx.on_tape(
+            {
+                "marketHash": MH,
+                "isBettingOutcomeOne": True,
+                "weightedAverageOdds": str(int(o.q * ODDS_SCALE)),
+                "totalStake": str(int(200 * 1e6)),
+                "betTime": "2100-01-01T00:00:00Z",
+                "tradeId": "t1",
+            }
+        )
+        await _settle()
+        p = next(iter(e.positions.values()))
+        assert pm.calls and pm.calls[0][0] == TOK
+        assert pm.calls[0][1] == pytest.approx(p.shares)
+        assert p.hedge_state == "hedged" and p.locked() > 0
+
+    asyncio.run(go())
+
+
+def test_partial_hedge_flags_unhedged(tmp_path):
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600, FakePm(frac=0.0))
+        e.p.hedge_window_s = 0.05
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        o = next(iter(e.orders.values()))
+        sx.on_tape(
+            {
+                "marketHash": MH,
+                "isBettingOutcomeOne": True,
+                "weightedAverageOdds": str(int(o.q * ODDS_SCALE)),
+                "totalStake": str(int(200 * 1e6)),
+                "betTime": "2100-01-01T00:00:00Z",
+                "tradeId": "t2",
+            }
+        )
+        await asyncio.sleep(0.4)
+        p = next(iter(e.positions.values()))
+        assert p.hedge_state == "unhedged" and p.unhedged_risk() > 0
+        assert risk.allow(e.caps, e.exposure(), "B", "ev2", 5) in (None, "unhedged")
+
+    asyncio.run(go())
+
+
+def test_c_quotes_pregame_and_stops_near_kickoff(tmp_path):
+    async def go():
+        gt = time.time() + 3600
+        e, sx, _ = _engine(tmp_path, gt, strategies="BC")
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        o = next(iter(e.orders.values()))
+        assert o.strat == "C" and o.q - 0.495 >= 0.005 - 1e-9
+        await e.reconcile((MH, True), gt - 30)  # inside the cutoff: cancelled
+        await _settle()
+        assert not e.orders
+
+    asyncio.run(go())
+
+
+def test_kill_cancels_and_persists(tmp_path):
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600)
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert e.orders
+        await e.kill("test")
+        assert not e.orders and (tmp_path / "KILL").exists()
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert not e.orders
+        e2, _, _ = _engine(tmp_path, time.time() - 600)
+        assert e2.killed
+        assert e2.arm() is None and not (tmp_path / "KILL").exists()
+
+    asyncio.run(go())
+
+
+def test_sx_best_joins_book(tmp_path):
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600)
+        bk = SxBook(MH)
+        # makers on outcome two at 0.47 -> takers of outcome one pay 0.53 (above our floor 0.5225)
+        bk.apply(
+            {
+                "version": "1",
+                "outcomeOne": [],
+                "outcomeTwo": [{"percentageOdds": str(47 * 10**18), "size": "50000000"}],
+            }
+        )
+        e.sx_books.books[MH] = bk
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        o = next(iter(e.orders.values()))
+        assert o.q == pytest.approx(0.53)
+
+    asyncio.run(go())

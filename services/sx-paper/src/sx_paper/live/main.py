@@ -1,0 +1,272 @@
+"""sxp-live: run strategies B and C live (or in shadow) with the panel on 127.0.0.1:8093.
+
+  sxp-live --mode shadow            no orders; fills simulated from the public tape
+  sxp-live --mode live              real orders (needs the env below and an unblocked host)
+
+Environment (/etc/sx-live.env, root 600):
+  SX_API_KEY        SX API key of the trading account (x-sx-api-key)
+  SX_PRIVATE_KEY    the account's EOA key (signs orders; must own the deployed proxy)
+  PM_PRIVATE_KEY    Polymarket signer key
+  PM_FUNDER         Polymarket proxy / funder address (holds the USDC)
+  PM_SIG_TYPE       1 = email/Magic proxy, 2 = browser-wallet proxy, 0 = EOA
+  SX_LIVE_UI_TOKEN  secret for the panel's Kill / Arm buttons
+
+On start (live): metadata and fees are checked, the Polymarket geoblock is checked, and every
+open SX order of the account is cancelled. On SIGTERM: cancel all, then exit. If the process
+dies, SX's heartbeat (15 s) cancels everything.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import signal
+import time
+from pathlib import Path
+
+import httpx
+
+from ..memory import collect_forever
+from ..poly import UA
+from ..sx import BASE as SX_BASE
+from . import pm_trade, sx_trade
+from .engine import Engine, Params
+from .feeds import Catalog, PmBooks, SxBooks, Tape
+from .ledger import Ledger
+from .risk import Caps
+from .sx_account import AccountStream, SimSx
+from .ui import PAGE
+
+
+def args() -> argparse.Namespace:
+    a = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    a.add_argument("--mode", choices=["shadow", "live"], default="shadow")
+    a.add_argument("--strategies", default="BC", help="B, C or BC")
+    a.add_argument("--state", default="/var/lib/sx-live")
+    a.add_argument("--host", default="127.0.0.1")
+    a.add_argument("--port", type=int, default=8093)
+    a.add_argument("--cap-total", type=float, default=100.0)
+    a.add_argument("--cap-order", type=float, default=10.0)
+    a.add_argument("--cap-event", type=float, default=25.0)
+    a.add_argument("--cap-unhedged", type=float, default=10.0)
+    a.add_argument("--cap-c", type=float, default=40.0)
+    a.add_argument("--day-loss", type=float, default=20.0)
+    a.add_argument("--theta-b", type=float, default=0.01)
+    a.add_argument("--theta-c", type=float, default=0.005)
+    a.add_argument("--ahead-h", type=float, default=8.0)
+    a.add_argument("--catalog-s", type=float, default=60.0)
+    a.add_argument(
+        "--capture", type=float, default=0.25, help="shadow fill share of each taker bet"
+    )
+    a.add_argument(
+        "--start-killed", action="store_true", help="start with quoting off (arm on the panel)"
+    )
+    return a.parse_args()
+
+
+async def serve(engine: Engine, host: str, port: int) -> None:
+    token = os.environ.get("SX_LIVE_UI_TOKEN", "")
+
+    async def handle(reader, writer) -> None:
+        try:
+            line = (await asyncio.wait_for(reader.readline(), 5)).decode(errors="replace")
+            headers = {}
+            while True:
+                h = await asyncio.wait_for(reader.readline(), 5)
+                if h in (b"\r\n", b"\n", b""):
+                    break
+                k, _, v = h.decode(errors="replace").partition(":")
+                headers[k.strip().lower()] = v.strip()
+            parts = line.split(" ")
+            method, path = (parts[0], parts[1]) if len(parts) > 1 else ("GET", "/")
+            path = path.split("?")[0].rstrip("/") or "/"
+            code, ctype, body = 200, "application/json", b""
+            if method == "GET" and path.endswith("/api/state"):
+                body = json.dumps(engine.status(), default=str).encode()
+            elif method == "POST" and (path.endswith("/api/kill") or path.endswith("/api/arm")):
+                if not token or headers.get("x-token") != token:
+                    code, body = 403, b'{"error":"bad or missing control token"}'
+                elif path.endswith("/api/kill"):
+                    await engine.kill("operator (panel)")
+                    body = b'{"ok":true}'
+                else:
+                    err = engine.arm()
+                    code, body = (
+                        (409, json.dumps({"error": err}).encode()) if err else (200, b'{"ok":true}')
+                    )
+            elif method == "GET" and path in ("/", "/index.html"):
+                ctype, body = "text/html; charset=utf-8", PAGE.encode()
+            else:
+                code, body = 404, b'{"error":"not found"}'
+            writer.write(
+                f"HTTP/1.1 {code} X\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
+                f"Cache-Control: no-store\r\nConnection: close\r\n\r\n".encode()
+                + body
+            )
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    srv = await asyncio.start_server(handle, host, port)
+    async with srv:
+        await srv.serve_forever()
+
+
+async def run(a: argparse.Namespace) -> None:
+    state = Path(a.state)
+    state.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240 (once, at start)
+    caps = Caps(a.cap_total, a.cap_order, a.cap_event, a.cap_unhedged, a.cap_c, a.day_loss)
+    params = Params(
+        theta_b=a.theta_b, theta_c=a.theta_c, c_ahead_h=a.ahead_h, strategies=a.strategies.upper()
+    )
+    ledger = Ledger(str(state / f"{a.mode}.sqlite"))
+    api_key = os.environ.get("SX_API_KEY", "")
+    if not api_key and a.mode == "live":
+        raise SystemExit("SX_API_KEY is required")
+    if not api_key:
+        print(
+            "no SX_API_KEY: shadow runs without SX books (q ignores the SX best price)", flush=True
+        )
+    http = httpx.AsyncClient(headers={**UA, "x-sx-api-key": api_key}, timeout=30)
+
+    async def token() -> str:
+        r = await http.get(f"{SX_BASE}/user/realtime-token-v3/api-key")
+        if r.status_code in (401, 403):
+            from centrifuge import UnauthorizedError
+
+            raise UnauthorizedError()
+        r.raise_for_status()
+        j = r.json()
+        return j.get("token") or j.get("data", {}).get("token")
+
+    holder: dict = {}
+
+    def on_fill(f: dict) -> None:
+        if "engine" in holder:
+            holder["engine"].on_fill(f)
+
+    account = None
+    tape = None
+    if a.mode == "live":
+        sx = sx_trade.from_env()
+        pm = pm_trade.from_env()
+        if sx is None or pm is None:
+            raise SystemExit("live needs SX_API_KEY, SX_PRIVATE_KEY and PM_PRIVATE_KEY")
+        await sx.load_metadata()
+        fees = await sx.fees()
+        print(f"sx fees: {fees}", flush=True)
+        if float(fees.get("makerPayoutFee", 0) or 0) > 0:
+            raise SystemExit(
+                f"makerPayoutFee is {fees.get('makerPayoutFee')}: the edge model assumes 0; refusing"
+            )
+        await pm.start()
+        chk = await pm.check()
+        print(f"polymarket: {chk}", flush=True)
+        await sx.cancel_all()
+        account = AccountStream(sx.address, sx.realtime_token, on_fill, lambda o: None)
+        print(f"live as {sx.address}; min order ${sx.min_order}", flush=True)
+    else:
+        sx = SimSx(on_fill, capture=a.capture)
+        meta = (await http.get(f"{SX_BASE}/metadata/obv3")).json()["data"]
+        sx.min_order = int(meta["limits"]["orderSizeMinimumBaseUnits"]) / 1e6
+        pm = None
+        tape = Tape(sx.on_tape)
+
+    catalog = Catalog(ahead_h=a.ahead_h)
+    pm_books = PmBooks()
+    sx_books = SxBooks(http, token)
+    sx_books.enabled = bool(api_key)
+    if pm is None:
+        pm = pm_trade.SimPm(pm_books)
+    engine = Engine(
+        mode=a.mode,
+        sx=sx,
+        pm=pm,
+        catalog=catalog,
+        pm_books=pm_books,
+        sx_books=sx_books,
+        account=account,
+        ledger=ledger,
+        caps=caps,
+        params=params,
+        state_dir=state,
+    )
+    holder["engine"] = engine
+    pm_books.on_change = engine.on_pm_change
+    sx_books.on_change = engine.on_sx_change
+    if a.start_killed and not engine.killed:
+        await engine.kill("started with --start-killed")
+    engine.log("start", f"mode={a.mode} strategies={params.strategies} caps={caps.__dict__}")
+
+    await catalog.refresh(http)
+    engine.index()
+    if sx_books.enabled:
+        await sx_books.start()
+
+    async def catalog_loop() -> None:
+        warmed: set[str] = set()
+        while True:
+            try:
+                if time.time() - catalog.last_ok > a.catalog_s - 1:
+                    await catalog.refresh(http)
+                    engine.index()
+                pm_books.add(catalog.tokens())
+                evs: dict[str, set[str]] = {}
+                for r in catalog.rows.values():
+                    evs.setdefault(r["eventId"], set()).add(r["marketHash"])
+                if sx_books.enabled:
+                    await sx_books.sync(evs)
+                if isinstance(pm, pm_trade.PmTrader):
+                    soon = [
+                        r["token_x"]
+                        for r in catalog.rows.values()
+                        if r["gameTime"] - time.time() < 3600 and r["token_x"] not in warmed
+                    ]
+                    for tok in soon[:40]:
+                        await pm.warm(tok)
+                        warmed.add(tok)
+            except Exception as e:
+                engine.log("error", f"catalog: {type(e).__name__}: {e}")
+            await asyncio.sleep(5)
+
+    tasks = [
+        asyncio.create_task(catalog_loop()),
+        asyncio.create_task(engine.quote_loop()),
+        asyncio.create_task(engine.rehedge_loop()),
+        asyncio.create_task(engine.balances_loop()),
+        asyncio.create_task(serve(engine, a.host, a.port)),
+        asyncio.create_task(collect_forever({})),
+    ]
+    if account is not None:
+        await account.start()
+        tasks += [
+            asyncio.create_task(engine.heartbeat_loop()),
+            asyncio.create_task(engine.reconcile_fills_loop()),
+        ]
+    if tape is not None:
+        tasks.append(asyncio.create_task(tape.run(http)))
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    print(f"panel on http://{a.host}:{a.port}/", flush=True)
+    await stop.wait()
+    engine.log("stop", "signal: cancelling everything")
+    await engine.cancel_everything("shutdown")
+    for t in tasks:
+        t.cancel()
+
+
+def main() -> None:
+    asyncio.run(run(args()))
+
+
+if __name__ == "__main__":
+    main()
