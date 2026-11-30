@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
   std::map<std::string, int> checked, violated, fair, incomplete;
   int shown = 0;
   for (const auto& b : blocks) {
-    const std::string L = rel::layer_name(b.layer);
+    const std::string L(rel::layer_name(b.layer));
     if (b.members.size() < 2 || b.worlds.empty()) continue;
     std::vector<double> z;
     bool all = true, fair_price = false;
