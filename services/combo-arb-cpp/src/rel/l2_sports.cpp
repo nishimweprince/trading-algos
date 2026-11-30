@@ -722,8 +722,8 @@ double mt_payoff(const MtMarket& x, Cell m, Cell t) {
     case MtMarket::K::both_min: {
       // Outer bounds of each team's score over the cell: (T ± M) / 2, at least 0.
       auto score = [&](bool home) {
-        const double sl = std::max(0.0, (static_cast<double>(t.lo) + (home ? m.lo : -m.hi)) / 2.0);
-        const double sh = t.hi >= kBig ? 1e18 : (static_cast<double>(t.hi) + (home ? m.hi : -m.lo)) / 2.0;
+        const double sl = std::max(0.0, (static_cast<double>(t.lo) + static_cast<double>(home ? m.lo : -m.hi)) / 2.0);
+        const double sh = t.hi >= kBig ? 1e18 : (static_cast<double>(t.hi) + static_cast<double>(home ? m.hi : -m.lo)) / 2.0;
         return std::pair<double, double>{sl, sh};
       };
       if (x.k == MtMarket::K::team_total) {
