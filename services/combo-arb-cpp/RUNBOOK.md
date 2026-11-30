@@ -174,10 +174,14 @@ value.
   it holds 1.2 GB. L2 on Polymarket needs a host with ~8 GB for cmb-poly alone.
 - **Book integrity (fixed 11-30):** live agreement was ~41%. `best_bid_ask`
   messages arrive just before the `price_change` they describe (0.1% agreed on
-  arrival), and each mismatch emptied the book until the venue's next `book`.
-  The parser now ignores `best_bid_ask` (the `price_change` best fields agree
-  99.6%), checks on an invalid book count as `book_unchecked`, and the app
-  re-subscribes the token for a fresh snapshot (`resnaps` on the status page).
+  arrival) and each mismatch emptied the book until the venue's next `book`.
+  Now: `best_bid_ask` is ignored; checks on an invalid book count as
+  `book_unchecked`; a level better than the venue's reported best (5-share
+  orders the venue no longer counts, 98% of what was left) is trimmed
+  (`book_repaired`); a venue best we lack invalidates and the token is
+  unsubscribed, then re-subscribed a second later for a fresh snapshot
+  (`resnaps`). Measured 10:28 run: 99.755% agree, 99.999% agree or repaired,
+  16 invalidations in 3.5 min, all recovered.
 - **Memory (11-30):** the in-process new-listing pull (`CMB_POLY_NEW_MARKET_PULL=false`
   here), `MemoryHigh` throttling (it stalled the loop 20 min) and the 15-min
   incremental pull (3.2 GB peak) are all off; full pulls every 3 h only.
@@ -189,6 +193,29 @@ value.
   shows a positive `delayed` P&L over at least ~30 settled portfolios. Otherwise
   stop the Polymarket leg.
 - **Stop:** `systemctl disable --now cmb-poly cmb-catalog-full@poly.timer cmb-catalog-incr@poly.timer`.
+
+## Kalshi L2 and L3a (2026-11-30)
+
+cmb-kalshi runs `CMB_LAYERS=L1,L2,L3a` with `CMB_KALSHI_FAIR_PRICE=coherent`.
+
+- **Fair price (owner decision, paper only):** Kalshi settles cancelled games
+  and ladders at a "fair price". Taken as "any payoff" it blocks every
+  arbitrage in the block. `coherent` assumes Kalshi's fair prices are
+  consistent across related markets, so the cancellation world is a mix of
+  played outcomes and is left out. Only for blocks where every member settles
+  at a fair price or says nothing; the block notes it and `catalog_build`
+  records `kalshi_fair_price`. The live gate must decide whether to accept it.
+  On the 11-30 catalog it removes the cancellation world from 1,436 of 4,692
+  L3a blocks and from all L2 blocks.
+- **L2 on Kalshi** (`build_l2_kalshi`): games grouped by event suffix across
+  series. Soccer (90 min) GAME/SPREAD/TOTAL/TEAMTOTAL/BTTS on the goals grid;
+  NFL, NCAAF, NBA, WNBA and NCAA basketball full-game GAME, SPREAD,
+  TOTAL(PRECISE), TEAMTOTAL, TIE, WINMARGIN and BOTH on a home-margin × total
+  grid cut at the markets' lines. NFL ties pay 0.5 per the rules; basketball
+  has no tie states; NHL, periods and props are left out; winner-only games
+  are skipped (L1 has them). 126 blocks on the 11-30 catalog (82 soccer, 44
+  US; NFL/NBA hit the 48-member cap).
+- Rollback: `/etc/cmb-kalshi.env.bak-20261130` and the `*.prev` binaries.
 
 ## Known limits (2026-11-28)
 
