@@ -30,6 +30,7 @@ struct LiveApp::Feed {
   std::shared_ptr<ws::Client> ws;
   std::vector<std::string> tokens;  // Polymarket: this socket's YES tokens (sorted)
   std::set<std::string> resnap;      // Polymarket: tokens waiting for a fresh snapshot
+  std::vector<std::string> resub;    // unsubscribed last tick, subscribed again this one
   bool connected = false, connecting = false, initial_sent = false;
   int attempt = 0;
   std::int64_t last_ping_ns = 0;
@@ -305,6 +306,8 @@ void LiveApp::drop(std::size_t index, const std::string& why) {
     f.ws.reset();
   }
   f.connected = false;
+  f.resnap.clear();  // the reconnect subscribes every token with a fresh snapshot
+  f.resub.clear();
   st.connected = false;
   st.last_error = why;
   ++st.reconnects;
@@ -400,7 +403,9 @@ void LiveApp::flush_outputs() {
 
 // Books a disagreement invalidated stay empty until the venue sends a new "book",
 // which on a quiet market may be hours. Unsubscribing and subscribing the token
-// again makes the venue send one now. Rate-limited per socket.
+// again makes the venue send one now. Rate-limited per socket. The two go a tick
+// (1 s) apart: sent back to back, only ~25% of tokens got a new book (Hetzner
+// 2026-11-30, 143 of 574), the rest stayed invalid.
 void LiveApp::resnapshot() {
   for (const auto& id : engine_->resnap) {
     if (id.venue != model::Venue::P) continue;
@@ -415,7 +420,13 @@ void LiveApp::resnapshot() {
   engine_->resnap.clear();
   const auto per_s = static_cast<std::size_t>(std::max<std::int64_t>(0, cfg_.integer("CMB_POLY_RESNAP_PER_S", 50)));
   for (auto& f : feeds_) {
-    if (f->kind != Feed::Kind::poly || !f->connected || !f->ws || f->resnap.empty()) continue;
+    if (f->kind != Feed::Kind::poly || !f->connected || !f->ws) continue;
+    if (!f->resub.empty()) {
+      f->ws->send_text(venue::poly_subscribe(f->resub, false));
+      resnaps_sent_ += f->resub.size();
+      f->resub.clear();
+    }
+    if (f->resnap.empty()) continue;
     std::vector<std::string> batch;
     for (auto it = f->resnap.begin(); it != f->resnap.end() && batch.size() < per_s;) {
       batch.push_back(*it);
@@ -423,8 +434,7 @@ void LiveApp::resnapshot() {
     }
     if (batch.empty()) continue;
     f->ws->send_text(venue::poly_unsubscribe(batch));
-    f->ws->send_text(venue::poly_subscribe(batch, false));
-    resnaps_sent_ += batch.size();
+    f->resub = std::move(batch);
   }
 }
 
