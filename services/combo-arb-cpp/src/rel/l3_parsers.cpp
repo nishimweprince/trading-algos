@@ -34,6 +34,17 @@ std::string exchange_of(const std::string& t) {
   return "";
 }
 
+// "Brooklyn wins by over 9.5 points" → "brooklyn wins by over # points".
+std::string ladder_subject(const std::string& sub) {
+  static const std::regex num(R"([-+]?\$?\d[\d,]*(?:\.\d+)?%?)");
+  std::string s = std::regex_replace(lower(sub), num, "#");
+  std::string out;
+  for (const char ch : s)
+    if (!(ch == ' ' && (out.empty() || out.back() == ' '))) out += ch;
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+
 }  // namespace
 
 std::optional<double> parse_amount(const std::string& text) {
@@ -67,7 +78,12 @@ std::optional<Measure> parse_measure(const model::Contract& c, std::string& why)
       why = "kalshi strike_type " + c.strike_type;
       return std::nullopt;
     }
-    m.underlying = c.series;
+    // The subject is part of the ladder: one Kalshi event can hold several
+    // (a spread event has "Brooklyn wins by over 9.5" AND "Oklahoma City wins by
+    // over 10.5", which are exclusive, not nested; 2026-11-30, exposed once fair
+    // prices were taken as coherent). The sub-title with its numbers blanked
+    // names it; differently worded members only split a ladder, which is safe.
+    m.underlying = c.series + "|" + ladder_subject(c.group_item);
     m.source = "kalshi:" + c.series + ":" + (c.settlement_sources.empty() ? "" : c.settlement_sources.front());
     m.tz = "";
     m.window_end = c.end_unix;
