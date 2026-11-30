@@ -151,6 +151,8 @@ CMB_TEST(kalshi_l2_soccer_goals_grid) {
             o = index_of(*b, "KXEPLTOTAL-26DEC06TOTARS-1");
   for (std::size_t w = 0; w < b->worlds.size(); ++w) {
     const double* z = b->worlds.world(w);
+    // The overflow bucket (≥ 10 goals) leaves results open (kFree): skip those.
+    if (z[t] == rel::kFree || z[a] == rel::kFree || z[d] == rel::kFree) continue;
     require(z[t] + z[a] + z[d] == 1.0, "one result");
     if (z[a2] == 1.0) require(z[a] == 1.0 && z[o] == 1.0, "Arsenal by 2+ ⇒ Arsenal win and a goal");
     if (z[d] == 1.0) require(z[a2] == 0.0, "a draw is no Arsenal margin");
