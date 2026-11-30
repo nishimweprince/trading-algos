@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import httpx
 from eth_account import Account
 from eth_account.messages import _hash_eip191_message, encode_typed_data
+from eth_hash.auto import keccak
 
 from ..units import ODDS_SCALE, USDC_SCALE
 
@@ -105,6 +106,46 @@ def order_digest(o: dict, domain: dict) -> str:
     return "0x" + _hash_eip191_message(encode_typed_data(full_message=typed_order(o, domain))).hex()
 
 
+_ORDER_TYPEHASH = keccak(
+    b"Order(bytes32 marketHash,address baseToken,uint256 totalBetSize,uint256 percentageOdds,"
+    b"uint256 salt,uint256 expiry,address maker,bool isMakerBettingOutcomeOne)"
+)
+_DOMAIN_TYPEHASH = keccak(
+    b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
+)
+
+
+def _addr(a: str) -> bytes:
+    return bytes(12) + bytes.fromhex(a.removeprefix("0x"))
+
+
+def domain_separator(domain: dict) -> bytes:
+    return keccak(
+        _DOMAIN_TYPEHASH
+        + keccak(domain["name"].encode())
+        + keccak(domain["version"].encode())
+        + int(domain["chainId"]).to_bytes(32, "big")
+        + _addr(domain["verifyingContract"])
+    )
+
+
+def fast_digest(o: dict, dom_sep: bytes) -> bytes:
+    """EIP-712 digest with the type hash and domain separator precomputed (same bytes as
+    encode_typed_data; checked in tests). About 10 us instead of about 150 us."""
+    struct = keccak(
+        _ORDER_TYPEHASH
+        + bytes.fromhex(o["marketHash"].removeprefix("0x")).rjust(32, b"\0")
+        + _addr(o["baseToken"])
+        + int(o["totalBetSize"]).to_bytes(32, "big")
+        + int(o["percentageOdds"]).to_bytes(32, "big")
+        + _uint(o["salt"]).to_bytes(32, "big")
+        + int(o["expiry"]).to_bytes(32, "big")
+        + _addr(o["maker"])
+        + int(bool(o["isMakerBettingOutcomeOne"])).to_bytes(32, "big")
+    )
+    return keccak(b"\x19\x01" + dom_sep + struct)
+
+
 def sign_order(o: dict, domain: dict, key: str) -> str:
     signed = Account.sign_message(encode_typed_data(full_message=typed_order(o, domain)), key)
     return "0x" + signed.signature.hex().removeprefix("0x")
@@ -141,6 +182,7 @@ class SxTrader:
         self.base = base
         self.key = api_key
         self.acct = Account.from_key(private_key)
+        self.dom_sep = b""
         self.address = self.acct.address
         self.http = httpx.AsyncClient(
             base_url=base,
@@ -179,6 +221,7 @@ class SxTrader:
         d = (await self._req("GET", "/metadata/obv3"))["data"]
         self.meta = d
         self.domain = d["domain"]
+        self.dom_sep = domain_separator(self.domain)
         if require_mainnet and int(self.domain["chainId"]) != MAINNET_CHAIN:
             raise SxError(f"unexpected chainId {self.domain['chainId']}")
         self.base_token = d["activeAsset"]["baseToken"]
@@ -246,16 +289,24 @@ class SxTrader:
             "baseToken": self.base_token,
             "isMakerBettingOutcomeOne": bool(n.maker_outcome_one),
         }
-        o["orderSignature"] = sign_order(o, self.domain, self.acct.key)
+        if not self.dom_sep:
+            self.dom_sep = domain_separator(self.domain)
+        digest = fast_digest(o, self.dom_sep)
+        o["_digest"] = "0x" + digest.hex()
+        o["orderSignature"] = "0x" + bytes(self.acct.unsafe_sign_hash(digest).signature).hex()
         o["timeInForce"] = "GTC"
         o["postOnly"] = True
         o["clientOrderId"] = n.client_id
         return o
 
-    async def post(self, orders: list[NewOrder]) -> list[PostResult]:
+    async def post(self, orders: list[NewOrder], on_sent=None) -> list[PostResult]:
+        """on_sent(): called right before the request leaves (after signing), for timers."""
         if not orders:
             return []
         built = [self.build(n) for n in orders]
+        digests = [b.pop("_digest") for b in built]
+        if on_sent:
+            on_sent()
         t = time.perf_counter()
         try:
             d = await self._req("POST", "/orders-v3", json={"orders": built})
@@ -265,20 +316,22 @@ class SxTrader:
         self.lat_post = (self.lat_post + [(time.perf_counter() - t) * 1000])[-500:]
         res = d.get("data", {}).get("orders", [])
         out = []
-        for n, b, r in zip(orders, built, res, strict=False):
+        for n, dg, r in zip(orders, digests, res, strict=False):
             self.stats["posts"] += 1
             if r.get("status") == "SUBMITTED" and r.get("orderId"):
                 oid = r["orderId"]
-                ok = oid.lower() == order_digest(b, self.domain).lower()
+                ok = oid.lower() == dg.lower()
                 out.append(PostResult(n.client_id, oid, None, ok))
             else:
                 self.stats["post_fail"] += 1
                 out.append(PostResult(n.client_id, None, r.get("failureReason") or str(r)[:200]))
         return out
 
-    async def cancel(self, order_ids: list[str]) -> dict:
+    async def cancel(self, order_ids: list[str], on_sent=None) -> dict:
         if not order_ids:
             return {"cancelled": [], "notCancelled": [], "unconfirmed": []}
+        if on_sent:
+            on_sent()
         t = time.perf_counter()
         d = await self._req(
             "DELETE", "/orders-v3", json={"orders": [{"orderId": i} for i in order_ids[:100]]}

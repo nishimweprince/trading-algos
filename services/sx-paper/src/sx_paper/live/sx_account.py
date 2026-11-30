@@ -122,7 +122,9 @@ class SimSx:
         self.last_hb_ok = time.time()
         self.hb_expires = ""
 
-    async def post(self, orders: list[NewOrder]) -> list[PostResult]:
+    async def post(self, orders: list[NewOrder], on_sent=None) -> list[PostResult]:
+        if on_sent:
+            on_sent()
         out = []
         for n in orders:
             oid = f"sim{next(self.ids)}"
@@ -138,7 +140,9 @@ class SimSx:
             out.append(PostResult(n.client_id, oid, None, True))
         return out
 
-    async def cancel(self, order_ids: list[str]) -> dict:
+    async def cancel(self, order_ids: list[str], on_sent=None) -> dict:
+        if on_sent:
+            on_sent()
         done = [i for i in order_ids if self.orders.pop(i, None) is not None]
         self.stats["cancels"] += len(done)
         return {

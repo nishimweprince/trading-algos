@@ -24,10 +24,12 @@ import asyncio
 import itertools
 import math
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..maker import SX_STEP, min_quote, to_ladder_up
+from ..sx import parse_ts
 from ..units import ODDS_SCALE, USDC_SCALE, pm_taker_fee
 from . import risk
 from .ledger import Ledger, Position, hedge_fee
@@ -120,7 +122,21 @@ class Engine:
         self.positions: dict[str, Position] = {p.id: p for p in ledger.positions() if not p.settled}
         self.settled_today: list[Position] = []
         self.fill_seen: set[str] = set(self.positions)
-        self.dirty: set[tuple] = set()
+        # key -> perf_counter() of the first book change seen since it was last processed
+        # (0.0 = queued by the 1 s sweep, not timed)
+        self.dirty: dict[tuple, float] = {}
+        self.wake = asyncio.Event()
+        # end-to-end timers, ms, measured up to the moment the request leaves our process
+        self.e2e: dict[str, deque] = {
+            n: deque(maxlen=2000)
+            for n in (
+                "move_to_cancel",  # book change -> SX cancel sent
+                "move_to_new_post",  # book change -> SX order sent (no order to replace)
+                "move_to_replace_post",  # book change -> SX order sent (includes the cancel RTT)
+                "fill_to_hedge",  # SX fill received -> Polymarket hedge sent
+                "fill_stream_lag",  # SX fill createdAt -> received here (clock-skew sensitive)
+            )
+        }
         self.by_token: dict[str, list[tuple]] = {}
         self.by_mh: dict[str, list[tuple]] = {}
         self.ids = itertools.count(1)
@@ -145,13 +161,28 @@ class Engine:
             self.by_token.setdefault(r["token_x"], []).append(k)
             self.by_mh.setdefault(r["marketHash"], []).append(k)
 
+    def _mark(self, keys, timed: bool = True) -> None:
+        t = time.perf_counter() if timed else 0.0
+        hit = False
+        for k in keys:
+            if not self.dirty.get(k):
+                self.dirty[k] = t
+            hit = True
+        if hit:
+            self.wake.set()
+
     def on_pm_change(self, token: str) -> None:
-        for k in self.by_token.get(token, ()):
-            self.dirty.add(k)
+        self._mark(self.by_token.get(token, ()))
 
     def on_sx_change(self, mh: str) -> None:
-        for k in self.by_mh.get(mh, ()):
-            self.dirty.add(k)
+        self._mark(self.by_mh.get(mh, ()))
+
+    def _timer(self, name: str, t0: float):
+        """A callback that records perf_counter() - t0 into e2e[name] (no-op if untimed)."""
+        if not t0:
+            return None
+        dq = self.e2e[name]
+        return lambda: dq.append((time.perf_counter() - t0) * 1000)
 
     def pm_top(self, token: str):
         b = self.pm_books.books.get(token)
@@ -252,7 +283,7 @@ class Engine:
     def can_quote(self) -> bool:
         return self.healthy and not self.killed
 
-    async def reconcile(self, key: tuple, now: float) -> None:
+    async def reconcile(self, key: tuple, now: float, t_det: float = 0.0) -> None:
         for strat in self.p.strategies:
             slot = (key[0], key[1], strat)
             if slot in self.inflight:
@@ -276,17 +307,17 @@ class Engine:
                 if keep:
                     continue
                 self.inflight.add(slot)
-                asyncio.create_task(self._replace(slot, o, key, strat, q, stake))
+                asyncio.create_task(self._replace(slot, o, key, strat, q, stake, t_det))
             elif q is not None:
                 self.inflight.add(slot)
-                asyncio.create_task(self._replace(slot, None, key, strat, q, stake))
+                asyncio.create_task(self._replace(slot, None, key, strat, q, stake, t_det))
             elif why not in ("phase", "off", "unmapped"):
                 self.counts["blocked"][why] = self.counts["blocked"].get(why, 0) + 1
 
-    async def _replace(self, slot, old: Order | None, key, strat, q, stake) -> None:
+    async def _replace(self, slot, old: Order | None, key, strat, q, stake, t_det=0.0) -> None:
         try:
             if old:
-                await self._cancel([old])
+                await self._cancel([old], t_det)
             if q is None or not self.can_quote():
                 return
             r = self.catalog.rows.get(key)
@@ -307,7 +338,8 @@ class Engine:
                     return
             cid = f"{strat}{int(now * 1000)}x{next(self.ids)}"
             res = await self.sx.post(
-                [NewOrder(r["marketHash"], not key[1], 1.0 - q, stake, exp, cid)]
+                [NewOrder(r["marketHash"], not key[1], 1.0 - q, stake, exp, cid)],
+                on_sent=self._timer("move_to_replace_post" if old else "move_to_new_post", t_det),
             )
             pr = res[0]
             self.counts["posts"] += 1
@@ -338,13 +370,15 @@ class Engine:
         finally:
             self.inflight.discard(slot)
 
-    async def _cancel(self, orders: list[Order]) -> None:
+    async def _cancel(self, orders: list[Order], t_det: float = 0.0) -> None:
         if not orders:
             return
         for o in orders:
             o.cancel_pending = True
         try:
-            d = await self.sx.cancel([o.id for o in orders])
+            d = await self.sx.cancel(
+                [o.id for o in orders], on_sent=self._timer("move_to_cancel", t_det)
+            )
         except Exception as ex:
             self.log("error", f"cancel: {type(ex).__name__}: {ex}")
             for o in orders:
@@ -383,6 +417,7 @@ class Engine:
 
     # ------------------------------------------------------------ fills and hedges
     def on_fill(self, f: dict) -> None:
+        t_rx = time.perf_counter()
         fid = f.get("id")
         if not fid:
             return
@@ -395,6 +430,10 @@ class Engine:
             self.log("warn", f"taker fill {fid} (we never take)")
             return
         self.fill_seen.add(fid)
+        try:
+            self.e2e["fill_stream_lag"].append((time.time() - parse_ts(f["createdAt"])) * 1000)
+        except (KeyError, TypeError, ValueError):
+            pass
         o = self.orders.get(f.get("orderId")) or self.past_orders.get(f.get("orderId"))
         live_order = f.get("orderId") in self.orders
         mh = f.get("marketHash")
@@ -445,12 +484,13 @@ class Engine:
                 p.notes.append("no mapping for hedge")
             else:
                 p.hedge_state = "hedging"
-                asyncio.create_task(self.hedge(p, self.p.hedge_max_loss, self.p.hedge_window_s))
+                asyncio.create_task(
+                    self.hedge(p, self.p.hedge_max_loss, self.p.hedge_window_s, t_rx)
+                )
         else:
             p.hedge_state = "n/a"
         self.ledger.fill(p)
-        for k in self.by_mh.get(mh, ()):
-            self.dirty.add(k)
+        self._mark(self.by_mh.get(mh, ()), timed=False)
 
     def _status(self, p: Position, f: dict) -> None:
         st = f.get("status", p.status)
@@ -482,7 +522,7 @@ class Engine:
             self.log("settle", f"{p.strat} {p.label} pnl {p.settle_pnl:+.2f}")
         self.ledger.fill(p)
 
-    async def hedge(self, p: Position, max_loss: float, window_s: float) -> None:
+    async def hedge(self, p: Position, max_loss: float, window_s: float, t_rx: float = 0.0) -> None:
         limit = solve_limit(p.q, max_loss)
         t_end = time.time() + window_s
         while time.time() < t_end and not p.failed:
@@ -490,7 +530,10 @@ class Engine:
             min_sh = max(self.pm.min_shares, 1.0 / max(limit, 0.01))
             if need < min_sh:
                 break
-            f = await self.pm.buy(p.token_x, need, limit)
+            f = await self.pm.buy(
+                p.token_x, need, limit, on_sent=self._timer("fill_to_hedge", t_rx)
+            )
+            t_rx = 0.0  # only the first hedge order is the fill -> hedge latency
             self.counts["hedges"] += 1
             self.hedge_lat = (self.hedge_lat + [f.ms])[-500:]
             if f.shares > 0 and f.avg_price:
@@ -562,35 +605,48 @@ class Engine:
         return True, "ok"
 
     # ------------------------------------------------------------ loops
-    async def quote_loop(self) -> None:
-        last_sweep = 0.0
+    async def _ticker(self) -> None:
+        """Wakes the quote loop every 50 ms (health, sweeps) and measures event-loop lag."""
         while True:
             t0 = time.perf_counter()
             await asyncio.sleep(0.05)
             self.loop_lag_ms = max(0.0, (time.perf_counter() - t0 - 0.05) * 1000)
+            self.wake.set()
+
+    async def quote_loop(self) -> None:
+        """Event-driven: a book change sets `wake`, so a key is reconciled on the next loop turn
+        (no polling delay). The ticker adds a wake-up every 50 ms for health and the sweep."""
+        asyncio.create_task(self._ticker())
+        last_sweep = last_health = 0.0
+        while True:
+            await self.wake.wait()
+            self.wake.clear()
             now = time.time()
-            ok, why = self.check_health(now)
-            if ok != self.healthy:
-                self.healthy, self.health_why = ok, why
-                self.log("health", why)
-                if not ok and self.orders:
-                    asyncio.create_task(self._cancel(list(self.orders.values())))
-            self.health_why = why
-            if not self.killed:
-                e = self.exposure()
-                if e.day_pnl <= -self.caps.day_loss:
-                    await self.kill(f"day loss {e.day_pnl:.2f} <= -{self.caps.day_loss}")
+            if now - last_health >= 0.05:
+                last_health = now
+                ok, why = self.check_health(now)
+                if ok != self.healthy:
+                    self.healthy, self.health_why = ok, why
+                    self.log("health", why)
+                    if not ok and self.orders:
+                        asyncio.create_task(self._cancel(list(self.orders.values())))
+                self.health_why = why
+                if not self.killed:
+                    e = self.exposure()
+                    if e.day_pnl <= -self.caps.day_loss:
+                        await self.kill(f"day loss {e.day_pnl:.2f} <= -{self.caps.day_loss}")
             if now - last_sweep > 1.0:
                 last_sweep = now
-                self.dirty |= set(self.catalog.rows)
+                for k in self.catalog.rows:
+                    self.dirty.setdefault(k, 0.0)
                 for o in list(self.orders.values()):
-                    self.dirty.add((o.mh, o.x_one))
+                    self.dirty.setdefault((o.mh, o.x_one), 0.0)
                     if not o.cancel_pending and (o.mh, o.x_one) not in self.catalog.rows:
                         asyncio.create_task(self._cancel([o]))
                 self.mark_closes(now)
-            keys, self.dirty = self.dirty, set()
-            for k in keys:
-                await self.reconcile(k, now)
+            keys, self.dirty = self.dirty, {}
+            for k, t_det in keys.items():
+                await self.reconcile(k, now, t_det)
 
     def mark_closes(self, now: float) -> None:
         """C: record Polymarket's mid at game time (CLV) once kick-off passes."""
@@ -649,7 +705,7 @@ class Engine:
             if not xs:
                 return None
             s = sorted(xs)
-            return round(s[min(len(s) - 1, int(q * len(s)))], 1)
+            return round(s[min(len(s) - 1, int(q * len(s)))], 2)
 
         rows = self.catalog.rows
         orders = []
@@ -755,6 +811,10 @@ class Engine:
                 "cancel_p99": pct(self.sx.lat_cancel, 0.99),
                 "hedge_p50": pct(self.hedge_lat, 0.5),
                 "hedge_p99": pct(self.hedge_lat, 0.99),
+            },
+            "e2e": {
+                n: {"p50": pct(list(dq), 0.5), "p99": pct(list(dq), 0.99), "n": len(dq)}
+                for n, dq in self.e2e.items()
             },
             "balances": self.balances,
             "counts": self.counts,

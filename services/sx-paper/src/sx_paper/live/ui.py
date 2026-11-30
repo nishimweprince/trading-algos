@@ -61,6 +61,9 @@ input { font:inherit; padding:6px 8px; border-radius:8px; border:1px solid var(-
   </section>
   <section><h2>Risk</h2><div class="caps" id="caps"></div></section>
   <section><h2>Balances and feeds</h2><dl id="feeds"></dl></section>
+  <section><h2>Reaction time</h2>
+    <p class="muted">From detection to the request leaving this process (network excluded). Round trips are under Balances and feeds.</p>
+    <table id="e2e"></table></section>
   <section><h2>Open orders</h2><table id="orders"></table></section>
   <section><h2>Positions by event</h2><table id="events"></table></section>
   <section><h2>Fills</h2><table id="fills"></table></section>
@@ -133,6 +136,16 @@ function render(s) {
     ["Cancel p50/p99", `${L.cancel_p50 ?? "–"} / ${L.cancel_p99 ?? "–"} ms`],
     ["Hedge p50/p99", `${L.hedge_p50 ?? "–"} / ${L.hedge_p99 ?? "–"} ms`],
   ]);
+  const E2E = [
+    ["move_to_cancel", "Book move → SX cancel sent"],
+    ["move_to_new_post", "Book move → new SX quote sent"],
+    ["move_to_replace_post", "Book move → replacement quote sent (includes cancel round trip)"],
+    ["fill_to_hedge", "SX fill received → Polymarket hedge sent"],
+    ["fill_stream_lag", "SX fill created → received (clock skew applies)"],
+  ];
+  const ms = x => x == null ? "–" : x < 1 ? (x * 1000).toFixed(0) + " µs" : x.toFixed(1) + " ms";
+  table($("e2e"), ["Path", "p50", "p99", "Samples"],
+    E2E.map(([k, name]) => { const v = (s.e2e || {})[k] || {}; return [name, ms(v.p50), ms(v.p99), v.n ?? 0]; }));
   table($("orders"), ["Outcome", "Strat", "League", "q", "Stake", "Left", "Edge now", "Age"],
     s.orders.map(o => [o.label + " · " + o.teams, o.strat, o.league, o.q.toFixed(4), usd(o.stake), usd(o.remaining),
       {v: o.edge == null ? "–" : cents(100 * o.edge), c: sgn(o.edge)}, ago(o.age_s) + (o.cancel_pending ? " (cancelling)" : "")]));

@@ -262,6 +262,10 @@ async def run(a: argparse.Namespace) -> None:
     await engine.cancel_everything("shutdown")
     for t in tasks:
         t.cancel()
+    # Orders are cancelled and the ledger is written (autocommit). Exit now rather than wait
+    # for every WebSocket close handshake (up to 10 s per Polymarket shard).
+    print("stopped", flush=True)
+    os._exit(0)
 
 
 def main() -> None:

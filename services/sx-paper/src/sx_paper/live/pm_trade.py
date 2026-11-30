@@ -40,7 +40,7 @@ class HedgeFill:
 class PmVenue(Protocol):
     min_shares: float
 
-    async def buy(self, token: str, shares: float, limit: float) -> HedgeFill: ...
+    async def buy(self, token: str, shares: float, limit: float, on_sent=None) -> HedgeFill: ...
 
 
 def tick_floor(p: float, tick: float) -> float:
@@ -61,7 +61,10 @@ class PmTrader:
         self.ready = False
         self.stats = {"orders": 0, "errors": 0, "delayed": 0}
         self.lat: list[float] = []
-        self.ticks: dict[str, float] = {}
+        # token -> (tick size str, neg_risk, fee bps). Orders are built from this cache so a
+        # hedge makes no network call before its POST (client.create_order re-fetches the
+        # tick size every 5 min).
+        self.meta: dict[str, tuple[str, bool, int]] = {}
 
     def _init_creds(self) -> None:
         creds = self.client.create_or_derive_api_creds()
@@ -95,39 +98,48 @@ class PmTrader:
         except Exception:
             return None
 
+    def _meta(self, token: str) -> tuple[str, bool, int]:
+        m = self.meta.get(token)
+        if m is None:  # network: only for a token that was never warmed
+            m = (
+                str(self.client.get_tick_size(token)),
+                bool(self.client.get_neg_risk(token)),
+                int(self.client.get_fee_rate_bps(token) or 0),
+            )
+            self.meta[token] = m
+        return m
+
     async def warm(self, token: str) -> None:
-        """Cache tick size, neg-risk flag and fee rate so the first hedge is not slowed."""
-
-        def _w():
-            t = float(self.client.get_tick_size(token))
-            self.client.get_neg_risk(token)
-            self.client.get_fee_rate_bps(token)
-            return t
-
+        """Cache tick size, neg-risk flag and fee rate so a hedge never waits on them."""
         try:
-            self.ticks[token] = await asyncio.to_thread(_w)
+            await asyncio.to_thread(self._meta, token)
         except Exception:
             pass
 
-    def _buy(self, token: str, shares: float, limit: float) -> HedgeFill:
-        from py_clob_client.clob_types import OrderArgs, OrderType
+    def _buy(self, token: str, shares: float, limit: float, on_sent=None) -> HedgeFill:
+        from py_clob_client.clob_types import CreateOrderOptions, OrderArgs, OrderType
 
         t0 = time.perf_counter()
-        tick = self.ticks.get(token) or float(self.client.get_tick_size(token))
-        px = tick_floor(limit, tick)
+        tick, neg_risk, fee = self._meta(token)
+        px = tick_floor(limit, float(tick))
         size = math.floor(shares * 100) / 100
         if px <= 0 or size <= 0:
             return HedgeFill(0.0, None, status="skip", error="size/price")
         try:
-            order = self.client.create_order(
-                OrderArgs(token_id=token, price=px, size=size, side="BUY")
+            order = self.client.builder.create_order(
+                OrderArgs(token_id=token, price=px, size=size, side="BUY", fee_rate_bps=fee),
+                CreateOrderOptions(tick_size=tick, neg_risk=neg_risk),
             )
+            if on_sent:
+                on_sent()
             r = self.client.post_order(order, OrderType.FAK)
         except Exception as e:  # "no orders found to match" is a plain zero fill
             msg = str(e)
             zero = "no orders found" in msg.lower() or "no match" in msg.lower()
             if not zero:
                 self.stats["errors"] += 1
+                if "tick" in msg.lower() or "fee" in msg.lower():
+                    self.meta.pop(token, None)  # stale market params: re-read next time
             return HedgeFill(
                 0.0,
                 None,
@@ -165,8 +177,8 @@ class PmTrader:
             time.sleep(0.25)
         return got, got * px  # avg unknown: the limit is an upper bound
 
-    async def buy(self, token: str, shares: float, limit: float) -> HedgeFill:
-        f = await asyncio.to_thread(self._buy, token, shares, limit)
+    async def buy(self, token: str, shares: float, limit: float, on_sent=None) -> HedgeFill:
+        f = await asyncio.to_thread(self._buy, token, shares, limit, on_sent)
         self.lat = (self.lat + [f.ms])[-500:]
         return f
 
@@ -190,7 +202,9 @@ class SimPm:
         self.min_shares = min_shares
         self.lat: list[float] = []
 
-    async def buy(self, token: str, shares: float, limit: float) -> HedgeFill:
+    async def buy(self, token: str, shares: float, limit: float, on_sent=None) -> HedgeFill:
+        if on_sent:
+            on_sent()
         b = self.books.books.get(token)
         if not b:
             return HedgeFill(0.0, None, status="nobook")

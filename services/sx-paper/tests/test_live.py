@@ -15,7 +15,16 @@ from sx_paper.live.feeds import PmBook, PmBooks
 from sx_paper.live.ledger import Ledger
 from sx_paper.live.pm_trade import HedgeFill
 from sx_paper.live.sx_account import SimSx
-from sx_paper.live.sx_trade import NewOrder, SxTrader, odds_raw, order_digest, typed_order
+from sx_paper.live.sx_trade import (
+    NewOrder,
+    SxTrader,
+    domain_separator,
+    fast_digest,
+    odds_raw,
+    order_digest,
+    sign_order,
+    typed_order,
+)
 from sx_paper.maker import min_quote
 from sx_paper.match import PmGame, find_game, name_score
 from sx_paper.sx_book import SxBook
@@ -120,7 +129,9 @@ class FakePm:
     def __init__(self, frac=1.0, px=None):
         self.calls, self.frac, self.px = [], frac, px
 
-    async def buy(self, token, shares, limit):
+    async def buy(self, token, shares, limit, on_sent=None):
+        if on_sent:
+            on_sent()
         self.calls.append((token, shares, limit))
         got = shares * self.frac
         return HedgeFill(got, self.px if got else None, "pm1", "matched")
@@ -304,5 +315,62 @@ def test_sx_best_joins_book(tmp_path):
         await _settle()
         o = next(iter(e.orders.values()))
         assert o.q == pytest.approx(0.53)
+
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- latency work
+def test_fast_digest_and_signature_match_reference_encoder():
+    t = _trader()
+    for i in range(5):
+        o = t.build(
+            NewOrder(
+                "0x" + f"{i:02x}" * 32, i % 2 == 0, 0.3 + i / 20, 5 + i, 1_900_000_000 + i, f"c{i}"
+            )
+        )
+        dg = o.pop("_digest")
+        assert dg == order_digest(o, DOMAIN)
+        assert bytes.fromhex(dg[2:]) == fast_digest(o, domain_separator(DOMAIN))
+        assert o["orderSignature"] == sign_order(o, DOMAIN, KEY)
+
+
+def test_book_change_wakes_and_times_cancel(tmp_path):
+    async def go():
+        e, sx, b = _engine(tmp_path, time.time() - 600)
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert e.orders and not e.e2e["move_to_cancel"]
+        e.wake.clear()
+        b.bids, b.asks = {0.55: 100}, {0.56: 100}  # the whole market moves up
+        e.on_pm_change(TOK)  # what PmBooks calls on a WS update
+        assert e.wake.is_set() and e.dirty[(MH, True)] > 0
+        keys, e.dirty = e.dirty, {}
+        for k, t_det in keys.items():
+            await e.reconcile(k, time.time(), t_det)
+        await _settle()
+        assert len(e.e2e["move_to_cancel"]) == 1 and e.e2e["move_to_cancel"][0] < 50
+        assert len(e.e2e["move_to_replace_post"]) == 1
+
+    asyncio.run(go())
+
+
+def test_fill_to_hedge_timed(tmp_path):
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600, FakePm(px=0.50))
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        o = next(iter(e.orders.values()))
+        sx.on_tape(
+            {
+                "marketHash": MH,
+                "isBettingOutcomeOne": True,
+                "weightedAverageOdds": str(int(o.q * ODDS_SCALE)),
+                "totalStake": str(int(200 * 1e6)),
+                "betTime": "2100-01-01T00:00:00Z",
+                "tradeId": "t9",
+            }
+        )
+        await _settle()
+        assert len(e.e2e["fill_to_hedge"]) == 1 and e.e2e["fill_to_hedge"][0] < 50
 
     asyncio.run(go())
