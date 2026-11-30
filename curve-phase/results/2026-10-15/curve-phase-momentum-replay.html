@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Curve-Phase Momentum backtest</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f7f8fa; --text: #182330; --muted: #495769;
+      --line: #cdd6e0; --panel: #e8eef5; --accent: #164c86;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141a22; --text: #edf2f7; --muted: #bac8d7;
+        --line: #39485b; --panel: #243247; --accent: #a0c8fa;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 system-ui, sans-serif; }
+    main { max-width: 1024px; padding: clamp(18px, 5vw, 48px); margin: auto; }
+    h1, h2 { line-height: 1.18; margin: 0 0 12px; }
+    h1 { font-size: clamp(1.65rem, 4vw, 2.35rem); }
+    h2 { font-size: 1.18rem; }
+    p { max-width: 73ch; }
+    .eyebrow, .muted, caption, dt { color: var(--muted); }
+    .eyebrow { margin: 0 0 10px; font-size: .88rem; }
+    section { margin-top: 30px; }
+    .summary { background: var(--panel); border-top: 3px solid var(--accent); padding: 16px 18px; }
+    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; margin: 0; }
+    dt { font-size: .82rem; }
+    dd { margin: 2px 0 0; font-size: 1.12rem; font-weight: 650; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; min-width: 590px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); }
+    th:first-child { text-align: left; }
+    tbody th { font-weight: 450; }
+    .baseline { background: var(--panel); font-weight: 700; }
+    .baseline th { font-weight: inherit; }
+    caption { caption-side: bottom; padding-top: 12px; text-align: left; font-size: .86rem; }
+    a { color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    @media print {
+      :root { color-scheme: light; --bg: white; --text: #182330; --muted: #495769; --line: #cdd6e0; }
+      main { padding: 0; }
+      table { min-width: 0; }
+      tr, .summary { break-inside: avoid; }
+      thead { display: table-header-group; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">Pump.fun event replay · October 15, 2026</p>
+      <h1>Curve-Phase Momentum backtest</h1>
+      <p>Playbook B lost at every tested latency. The Playbook A proxy generated only two fills at the two-slot setting, which leaves its expectancy unresolved.</p>
+    </header>
+    <section class="summary" aria-labelledby="baseline">
+      <h2 id="baseline">Playbook B at two slots</h2>
+      <dl>
+        <div><dt>Net realized P&amp;L</dt><dd>−0.560 SOL</dd></div>
+        <div><dt>Net return per trade</dt><dd>−4.02%</dd></div>
+        <div><dt>Fill rate</dt><dd>71.2% · 141 of 198</dd></div>
+        <div><dt>Profit factor</dt><dd>0.57</dd></div>
+        <div><dt>Max drawdown</dt><dd>3.20%</dd></div>
+      </dl>
+    </section>
+    <section aria-labelledby="scenarios">
+      <h2 id="scenarios">Net results across execution assumptions</h2>
+      <div class="scroll" tabindex="0" role="region" aria-labelledby="scenarios">
+        <table>
+          <caption>pumpdata.fun sample for October 15, 2026. Entry signals ran from 12:00 to 23:50 UTC. The base case charges 0.0001 SOL per fill plus venue fees.</caption>
+          <thead>
+            <tr><th scope="col">Scenario</th><th scope="col">Closed</th><th scope="col">Open</th><th scope="col">P&amp;L (SOL)</th><th scope="col">Mean return (%)</th><th scope="col">Profit factor</th></tr>
+          </thead>
+          <tbody>
+          <tr><th scope="row">A proxy · 1 slot</th><td>1</td><td>0</td><td>−0.013</td><td>−13.17</td><td>0.00</td></tr>
+          <tr><th scope="row">A proxy · 2 slots</th><td>2</td><td>0</td><td>+0.002</td><td>+1.04</td><td>1.16</td></tr>
+          <tr><th scope="row">A proxy · 4 slots</th><td>2</td><td>0</td><td>+0.004</td><td>+1.86</td><td>1.25</td></tr>
+          <tr><th scope="row">B · 1 slot</th><td>145</td><td>0</td><td>−0.549</td><td>−3.83</td><td>0.59</td></tr>
+          <tr class="baseline"><th scope="row">B · 2 slots</th><td>141</td><td>0</td><td>−0.560</td><td>−4.02</td><td>0.57</td></tr>
+          <tr><th scope="row">B · 4 slots</th><td>134</td><td>0</td><td>−0.428</td><td>−3.22</td><td>0.65</td></tr>
+          <tr><th scope="row">B · progress only</th><td>143</td><td>1</td><td>−0.537</td><td>−3.80</td><td>0.59</td></tr>
+          <tr><th scope="row">B · 1 s expiry</th><td>141</td><td>0</td><td>−0.693</td><td>−4.99</td><td>0.46</td></tr>
+          <tr><th scope="row">B · 60 s expiry</th><td>141</td><td>0</td><td>−0.566</td><td>−4.06</td><td>0.57</td></tr>
+          <tr><th scope="row">B · 5× network fee</th><td>141</td><td>0</td><td>−0.558</td><td>−4.00</td><td>0.56</td></tr>
+          <tr><th scope="row">B · 25-buyer gate</th><td>137</td><td>0</td><td>−0.583</td><td>−4.31</td><td>0.53</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section aria-labelledby="validation">
+      <h2 id="validation">What a validation test needs to clear</h2>
+      <p>The 42 trades whose final exit was on PumpSwap averaged +16.52%. The 99 curve exits averaged −12.73%. Under the same conditional outcomes, roughly 44% of filled entries would need to reach a PumpSwap exit to break even. The replay reached 30%.</p>
+      <p>A candidate signal is a pre-entry estimate of reaching the pool while still holding the position. Test whether reserve velocity, sell pressure and wallet ownership improve that estimate on later weeks. The 25-buyer gate increased the fill rate but worsened expectancy to −4.31% per trade.</p>
+      <p class="muted">Exit venue is observed after entry. This sample supports a hypothesis about getting through migration. It cannot isolate the effect of BOOST or replace multiweek validation. The archive lacks wallet funding history and transfers for a full Playbook A replay.</p>
+      <p><a href="https://huggingface.co/datasets/pumpdatafun/pump-fun-trades-sample">Archive and data dictionary</a></p>
+    </section>
+  </main>
+</body>
+</html>
