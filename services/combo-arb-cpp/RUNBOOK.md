@@ -156,7 +156,7 @@ Contabo also runs ic-m8 with real money, so cmb-poly lives inside a fixed slice:
 
 Contabo could not hold cmb-poly beside ic-m8 (4.2 GB peak at L1, load 7–8 on 6
 cores), so cmb-poly and its timers are disabled there. Before buying a Dublin
-host, cmb-poly runs paper on Hetzner ASH for 7 days at `P`, `L1,L2`. Reads work
+host, cmb-poly runs paper on Hetzner ASH for 7 days at `P`, `L1`. Reads work
 from the US (geoblock only stops trading). Books arrive later than from Dublin,
 which makes results slightly pessimistic; `CMB_LNET_P_US` stays at the Dublin
 value.
@@ -167,6 +167,15 @@ value.
   to cmb-kalshi on 10.66.0.2), and installs the drop-ins.
 - **Memory:** `cmb-poly.slice` caps the app and its catalog pulls together at
   4.5 GB (app 4 GB), so pk-pmus, sx-paper and cmb-kalshi keep theirs.
+- **L2 does not fit (measured 11-30):** at `L1,L2` (6,550 blocks, 79k tokens)
+  the app passed 3.7 GB in 3 min and was OOM-killed inside the slice; a
+  catalog pull takes another 2.6–3.2 GB. At `L1` (3,437 blocks, 25.6k tokens)
+  it holds 1.2 GB. L2 on Polymarket needs a host with ~8 GB for cmb-poly alone.
+- **Book integrity (11-30):** only ~41% of venue best quotes agree live (gate
+  ≥ 97%). In the recording 87% agree; the gap is `Book::invalidate()`
+  clearing a book on a mismatch with no resubscribe, so it stays invalid until
+  the venue sends a new `book`. Fix before counting trial days.
+- **Recording volume:** ~2 GB/h gzipped at L1, so the 8 GB cap holds ~4 h.
 - **Timers:** Polymarket pulls run at `01/3:37` (full) and `*:9/15`
   (incremental), apart from Kalshi's.
 - **Build:** `nice -n 19` with `-j1`. deploy.sh's `-j$(nproc)` would take both
