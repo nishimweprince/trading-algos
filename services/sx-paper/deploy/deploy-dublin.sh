@@ -70,7 +70,9 @@ uv export --package sx-paper --frozen --no-dev --no-emit-project --no-hashes -q 
 cp services/sx-paper/deploy/sx-live.service "$WORK/"
 
 echo "==> upload to $TARGET"
-"${SSH[@]}" "$TARGET" 'mkdir -p /tmp/sx-live-deploy && chmod 700 /tmp/sx-live-deploy'
+# start from an empty upload dir: a leftover sx-live.env from a failed run must never be
+# re-installed over the secrets on the host
+"${SSH[@]}" "$TARGET" 'rm -rf /tmp/sx-live-deploy && mkdir -m 700 /tmp/sx-live-deploy'
 "${SCP[@]}" "$WORK/sx-live.bundle" "$WORK/requirements.txt" "$WORK/sx-live.service" "$TARGET:/tmp/sx-live-deploy/"
 if [[ -n "$ENV_FILE" ]]; then
   "${SCP[@]}" "$ENV_FILE" "$TARGET:/tmp/sx-live-deploy/sx-live.env"
@@ -86,6 +88,7 @@ fi
 set -euo pipefail
 D=/tmp/sx-live-deploy
 APP=/opt/sx-live
+trap 'rm -rf "$D"' EXIT  # also on failure
 
 # --- first run: packages, user, uv
 if ! command -v git >/dev/null; then
