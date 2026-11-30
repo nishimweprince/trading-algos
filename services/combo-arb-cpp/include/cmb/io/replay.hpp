@@ -91,7 +91,9 @@ class Replay {
   void set_layers(std::string layers) { layers_ = std::move(layers); }
   [[nodiscard]] const LatencyStats& latency() const noexcept { return latency_; }
   [[nodiscard]] std::int64_t now() const noexcept { return now_; }
-  std::uint64_t book_agree = 0, book_disagree = 0;
+  std::uint64_t book_agree = 0, book_disagree = 0, book_unchecked = 0, book_repaired = 0;
+  // Books invalidated by a disagreement, for the live app to re-snapshot (replay ignores it).
+  std::vector<model::ContractId> resnap;
 
  protected:
   // Hooks for the paper executor (M5). Default: journal only.

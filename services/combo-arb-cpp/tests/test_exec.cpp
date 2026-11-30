@@ -318,3 +318,72 @@ CMB_TEST(status_server_loopback) {
   require(http(port, "POST /kill HTTP/1.1\r\n\r\n").find("\"kill\":true") != std::string::npos && kills == 1, "kill");
   server.stop();
 }
+
+// A disagreement invalidates the book once and queues one re-snapshot; checks
+// against the invalid book are not counted until a new snapshot arrives.
+CMB_TEST(book_disagreement_queues_one_resnapshot) {
+  Config cfg;
+  PaperReplay r(cfg, nullptr);
+  model::Contract c;
+  c.id = {model::Venue::P, "m"};
+  c.yes_token = "y";
+  r.add_catalog({c});
+  std::string error;
+  io::ReplayEvent book;
+  book.type = "book";
+  book.t = book.exch = 1'000;
+  book.id = c.id;
+  book.bids = {{model::px_key(0.40), 10}};
+  book.asks = {{model::px_key(0.60), 10}};
+  require(r.apply(book, error), error);
+  io::ReplayEvent best;
+  best.type = "best";
+  best.t = best.exch = 2'000;
+  best.id = c.id;
+  best.bid = 0.40;
+  best.ask = 0.60;
+  require(r.apply(best, error), error);
+  require(r.book_agree == 1 && r.resnap.empty(), "agreement");
+  best.ask = 0.59;
+  require(r.apply(best, error), error);
+  require(r.apply(best, error), error);
+  require(r.apply(best, error), error);
+  require_eq(r.book_disagree, std::uint64_t{1}, "one disagreement");
+  require_eq(r.book_unchecked, std::uint64_t{2}, "later checks on the invalid book not counted");
+  require_eq(r.resnap.size(), std::size_t{1}, "one re-snapshot queued");
+  require(r.apply(book, error), error);  // the fresh snapshot
+  best.ask = 0.60;
+  require(r.apply(best, error), error);
+  require_eq(r.book_agree, std::uint64_t{2}, "checked again after the snapshot");
+}
+
+// Our book holds a better level than the venue's reported best (a level the
+// venue no longer counts): it is trimmed and the book stays valid.
+CMB_TEST(book_stale_better_level_is_trimmed) {
+  Config cfg;
+  PaperReplay r(cfg, nullptr);
+  model::Contract c;
+  c.id = {model::Venue::P, "m"};
+  c.yes_token = "y";
+  r.add_catalog({c});
+  std::string error;
+  io::ReplayEvent book;
+  book.type = "book";
+  book.t = book.exch = 1'000;
+  book.id = c.id;
+  book.bids = {{model::px_key(0.40), 10}};
+  book.asks = {{model::px_key(0.58), 5}, {model::px_key(0.60), 10}};
+  require(r.apply(book, error), error);
+  io::ReplayEvent best;
+  best.type = "best";
+  best.t = best.exch = 2'000;
+  best.id = c.id;
+  best.bid = 0.40;
+  best.ask = 0.60;
+  require(r.apply(best, error), error);
+  require(r.book_repaired == 1 && r.book_disagree == 0 && r.resnap.empty(), "repaired, not invalidated");
+  require(r.detector().book(c.id).has_snapshot(), "book still valid");
+  require(r.detector().book(c.id).size_at(model::Side::ask, model::px_key(0.58)) == 0, "stale 0.58 ask dropped");
+  require(r.apply(best, error), error);
+  require_eq(r.book_agree, std::uint64_t{1}, "agrees after the trim");
+}

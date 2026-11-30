@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """cmb monitor: one read-only page for both hosts (stdlib only).
 
-Runs on Contabo at 127.0.0.1:8098. Polls cmb-poly's status (127.0.0.1:8096)
+Runs on Contabo at 127.0.0.1:8098. Polls cmb-poly's status (on Hetzner since 2026-11-30, via the relay's /poly/status)
 and cmb-kalshi's status on Hetzner through the WireGuard relay
 (10.66.0.2:8098, GET /status only). It never forwards POST /kill: the kill
 switch stays on the hosts (RUNBOOK "Kill switch").
@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BIND = os.environ.get("CMB_UI_BIND", "127.0.0.1")
 PORT = int(os.environ.get("CMB_UI_PORT", "8098"))
 SOURCES = {
-    "poly": os.environ.get("CMB_UI_POLY", "http://127.0.0.1:8096/status"),
+    "poly": os.environ.get("CMB_UI_POLY", "http://10.66.0.2:8098/poly/status"),
     "kalshi": os.environ.get("CMB_UI_KALSHI", "http://10.66.0.2:8098/status"),
 }
 
@@ -71,7 +71,7 @@ const sg = (x, d=2) => (x === undefined || x === null) ? "–" : (x > 0 ? "+" : 
 const num = (x, d=0) => (x === undefined || x === null) ? "–" : Number(x).toLocaleString(undefined,{maximumFractionDigits:d,minimumFractionDigits:d});
 const dur = s => { s = Math.max(0, s|0); const h = (s/3600)|0, m = ((s%3600)/60)|0; return h ? `${h}h ${m}m` : `${m}m ${s%60}s`; };
 const kv = (k, v, cls="") => `<div><dt>${esc(k)}</dt><dd class="${cls}">${v}</dd></div>`;
-const TITLES = {poly: "cmb-poly · Contabo FR · Polymarket + Kalshi mirror", kalshi: "cmb-kalshi · Hetzner ASH · Kalshi"};
+const TITLES = {poly: "cmb-poly · Hetzner ASH · Polymarket", kalshi: "cmb-kalshi · Hetzner ASH · Kalshi"};
 
 function hostCard(name, h) {
   if (!h.ok) return `<section class="card wide"><h2>${TITLES[name]}</h2><p class="bad" style="margin-top:8px">Unreachable: ${esc(h.error)}</p></section>`;

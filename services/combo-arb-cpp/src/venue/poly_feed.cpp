@@ -96,17 +96,11 @@ void PolyFeedParser::parse(std::string_view frame, std::int64_t recv_ns, std::ve
         }
       }
     } else if (type == "best_bid_ask") {
-      const auto* id = find(x["asset_id"]);
-      if (!id) return;
-      io::ReplayEvent e;
-      e.type = "best";
-      e.t = recv_ns;
-      e.exch = exch;
-      e.id = *id;
-      double b = 0, a = 0;
-      if (x["best_bid"].number(b) && b > 0) e.bid = b;
-      if (x["best_ask"].number(a) && a > 0 && a < 1) e.ask = a;
-      out.push_back(std::move(e));
+      // Ignored. It arrives just BEFORE the price_change it describes, so checked
+      // against our book it disagreed 99.9% of the time and wiped the book (Hetzner
+      // recording 2026-11-30: 94,397 of 94,492; 97.7% match after the next
+      // price_change). The best fields inside price_change agree 99.6% and are the check.
+      ++ignored_best_bid_ask;
     } else if (type == "last_trade_price") {
       const auto* id = find(x["asset_id"]);
       if (!id) return;

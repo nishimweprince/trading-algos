@@ -28,7 +28,9 @@ struct LiveApp::Feed {
   enum class Kind : std::uint8_t { poly, kalshi };
   Kind kind = Kind::poly;
   std::shared_ptr<ws::Client> ws;
-  std::vector<std::string> tokens;  // Polymarket: this socket's YES tokens
+  std::vector<std::string> tokens;  // Polymarket: this socket's YES tokens (sorted)
+  std::set<std::string> resnap;      // Polymarket: tokens waiting for a fresh snapshot
+  std::vector<std::string> resub;    // unsubscribed last tick, subscribed again this one
   bool connected = false, connecting = false, initial_sent = false;
   int attempt = 0;
   std::int64_t last_ping_ns = 0;
@@ -304,6 +306,8 @@ void LiveApp::drop(std::size_t index, const std::string& why) {
     f.ws.reset();
   }
   f.connected = false;
+  f.resnap.clear();  // the reconnect subscribes every token with a fresh snapshot
+  f.resub.clear();
   st.connected = false;
   st.last_error = why;
   ++st.reconnects;
@@ -354,6 +358,9 @@ void LiveApp::on_readable(std::size_t index) {
   if (!alive) drop(index, "closed");
   for (const auto& cond : poly_parser_.take_new_markets()) {
     (void)cond;
+    // The in-process pull holds the whole catalog (~3 GB at 123k markets): off where
+    // memory is short, and the timer's pulls pick listings up instead.
+    if (!cfg_.flag("CMB_POLY_NEW_MARKET_PULL", true)) break;
     if (new_market_due_ns_ == 0) new_market_due_ns_ = mono_ns() + 30 * kNsPerSec;  // batch listings for 30 s
   }
 }
@@ -394,6 +401,43 @@ void LiveApp::flush_outputs() {
   recorder_.close();
 }
 
+// Books a disagreement invalidated stay empty until the venue sends a new "book",
+// which on a quiet market may be hours. Unsubscribing and subscribing the token
+// again makes the venue send one now. Rate-limited per socket. The two go a tick
+// (1 s) apart: sent back to back, only ~25% of tokens got a new book (Hetzner
+// 2026-11-30, 143 of 574), the rest stayed invalid.
+void LiveApp::resnapshot() {
+  for (const auto& id : engine_->resnap) {
+    if (id.venue != model::Venue::P) continue;
+    const auto* c = engine_->detector().contract(id);
+    if (!c || c->yes_token.empty()) continue;
+    for (auto& f : feeds_)
+      if (f->kind == Feed::Kind::poly && std::binary_search(f->tokens.begin(), f->tokens.end(), c->yes_token)) {
+        f->resnap.insert(c->yes_token);
+        break;
+      }
+  }
+  engine_->resnap.clear();
+  const auto per_s = static_cast<std::size_t>(std::max<std::int64_t>(0, cfg_.integer("CMB_POLY_RESNAP_PER_S", 50)));
+  for (auto& f : feeds_) {
+    if (f->kind != Feed::Kind::poly || !f->connected || !f->ws) continue;
+    if (!f->resub.empty()) {
+      f->ws->send_text(venue::poly_subscribe(f->resub, false));
+      resnaps_sent_ += f->resub.size();
+      f->resub.clear();
+    }
+    if (f->resnap.empty()) continue;
+    std::vector<std::string> batch;
+    for (auto it = f->resnap.begin(); it != f->resnap.end() && batch.size() < per_s;) {
+      batch.push_back(*it);
+      it = f->resnap.erase(it);
+    }
+    if (batch.empty()) continue;
+    f->ws->send_text(venue::poly_unsubscribe(batch));
+    f->resub = std::move(batch);
+  }
+}
+
 void LiveApp::housekeeping() {
   while (::waitpid(-1, nullptr, WNOHANG) > 0) {
   }
@@ -430,6 +474,7 @@ void LiveApp::housekeeping() {
       if (pull.ok && !pull.pages.empty()) io::write_catalog(catalog_dir_, "poly", pull, true, error);
     });
   }
+  resnapshot();
   if (engine_->kill().active() && !kill_was_active_) alert("KILL: " + engine_->kill().reason());
   kill_was_active_ = engine_->kill().active();
   engine_->kill().reload();  // a KILL file written by hand takes effect
@@ -524,6 +569,9 @@ std::string LiveApp::status_json() {
                     ",\"subscribed_tickers\":" + std::to_string(kalshi_tickers_.size()) + ",\"books\":" +
                     std::to_string(books) + ",\"books_valid\":" + std::to_string(valid) +
                     ",\"book_agree\":" + std::to_string(engine_->book_agree) +
+                    ",\"book_unchecked\":" + std::to_string(engine_->book_unchecked) +
+                    ",\"book_repaired\":" + std::to_string(engine_->book_repaired) +
+                    ",\"resnaps\":" + std::to_string(resnaps_sent_) +
                     ",\"book_disagree\":" + std::to_string(engine_->book_disagree) +
                     ",\"eval_us\":{\"p50\":" + io::fmt(lat.percentile_us(0.5)) + ",\"p99\":" +
                     io::fmt(lat.percentile_us(0.99)) + ",\"max\":" + io::fmt(lat.max_us()) + "},\"feeds\":" + feeds +

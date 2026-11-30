@@ -48,6 +48,8 @@ Contract kalshi(const std::string& key, const std::string& st, double strike, st
   c.end_unix = close;
   c.event_id = event;
   c.settlement_sources = {"CF Benchmarks"};
+  c.rules = std::string("If the price is ") + (st == "greater" ? "above " : "below ") + std::to_string(strike) +
+            ", then the market resolves to Yes.";
   return c;
 }
 bool has_rel(const std::vector<Relation>& rs, const std::string& a, const std::string& b) {
@@ -170,4 +172,47 @@ CMB_TEST(l3a_false_relation_trips_in_replay) {
   require(replay.detector().stats().acts >= 1, "the L3a window acted");
   require(replay.sim(exec::FillModel::delayed).stats(Layer::L3a).tripwires == 1, "tripwire on the impossible outcome");
   require(replay.kill().active(), "and the kill switch engaged");
+}
+
+// One Kalshi spread event holds both teams' "wins by over" markets: those are
+// exclusive, never a ladder (2026-11-30 live false relation).
+CMB_TEST(l3a_kalshi_spread_teams_are_separate_ladders) {
+  const std::int64_t close = T0 + DAY;
+  auto spread = [&](const std::string& key, const std::string& sub, double line) {
+    Contract c = kalshi(key, "greater", line, close, "KXNBA1HSPREAD-26NOV30OKCBKN");
+    c.series = "KXNBA1HSPREAD";
+    c.group_item = sub;
+    return c;
+  };
+  std::vector<Contract> cs = {spread("BKN10", "Brooklyn wins by over 9.5 points", 9.5),
+                              spread("BKN7", "Brooklyn wins by over 6.5 points", 6.5),
+                              spread("OKC11", "Oklahoma City wins by over 10.5 points", 10.5)};
+  const auto rs = l3a_relations(cs, {});
+  require(has_rel(rs, "BKN10", "BKN7"), "same team: by > 9.5 implies by > 6.5");
+  require(!has_rel(rs, "OKC11", "BKN10") && !has_rel(rs, "OKC11", "BKN7") && !has_rel(rs, "BKN10", "OKC11"),
+          "no ladder across teams");
+}
+
+// Kalshi labels "exactly N" buckets "less" with floor = cap = N, and some "less"
+// markets read "above": neither may form a ladder (2026-11-30 false relations).
+CMB_TEST(l3a_kalshi_rule_text_must_agree_with_strike_type) {
+  const std::int64_t close = T0 + DAY;
+  auto exact = [&](const std::string& key, double n) {
+    Contract c = kalshi(key, "less", n, close, "KXSTARSHIPSPACE-26");
+    c.series = "KXSTARSHIPSPACE";
+    c.floor_strike = n;
+    c.has_floor = true;
+    c.rules = "If exactly " + std::to_string(static_cast<int>(n)) + " Starship launches reach Space in 2026, then the market resolves to Yes.";
+    return c;
+  };
+  std::vector<Contract> cs = {exact("S4", 4), exact("S5", 5), exact("S8", 8)};
+  require(l3a_relations(cs, {}).empty(), "exactly-N buckets: no ladder");
+  auto opposite = [&](const std::string& key, double x) {
+    Contract c = kalshi(key, "less", x, close, "KXPOPVOTEMOVD-28");
+    c.series = "KXPOPVOTEMOVD";
+    c.rules = "If a member of the democratic party wins the popular vote by a margin above " + std::to_string(x) + "%, then the market resolves to Yes.";
+    return c;
+  };
+  std::vector<Contract> os = {opposite("D1", 1), opposite("D2", 2), opposite("D3", 3)};
+  require(l3a_relations(os, {}).empty(), "less with 'above' wording: no ladder");
 }

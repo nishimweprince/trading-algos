@@ -77,6 +77,7 @@ class LiveApp final {
   void drop(std::size_t index, const std::string& why);
   void on_readable(std::size_t index);
   void housekeeping();
+  void resnapshot();
   void check_clock();
   void check_cpu();
   void prune_snapshots();
@@ -109,6 +110,7 @@ class LiveApp final {
   std::uint64_t throttled_usec_ = 0;
   int throttled_minutes_ = 0;
   std::map<std::string, std::int64_t> alert_last_;
+  std::uint64_t resnaps_sent_ = 0;
 };
 
 }  // namespace cmb::app

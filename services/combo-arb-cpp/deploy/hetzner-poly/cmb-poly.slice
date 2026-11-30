@@ -1,0 +1,12 @@
+# cmb-poly on Hetzner ASH (2026-11-30 trial): the Polymarket app and its catalog
+# pulls share one memory cap, so they can never take memory from pk-pmus,
+# sx-paper or cmb-kalshi. About 4.8 GB is free on this 7.6 GB host.
+[Unit]
+Description=cmb-poly and its catalog pulls (Hetzner trial)
+
+[Slice]
+# No MemoryHigh: throttling at the soft limit stalled the event loop for 20 min
+# (2026-11-30) while feed sockets backed up. A hard stop restarts it cleanly.
+MemoryHigh=infinity
+MemoryMax=4500M
+CPUQuota=120%

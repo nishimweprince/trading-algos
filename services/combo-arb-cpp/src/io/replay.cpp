@@ -259,7 +259,8 @@ void Replay::install(std::vector<model::Contract> contracts, std::vector<rel::Bl
   r.tags("", "", "", "", "")
       .integer("contracts", static_cast<std::int64_t>(catalog_.size()))
       .integer("blocks", static_cast<std::int64_t>(detector_.blocks().size()))
-      .integer("skipped_blocks", static_cast<std::int64_t>(detector_.stats().skipped_blocks - skipped_before));
+      .integer("skipped_blocks", static_cast<std::int64_t>(detector_.stats().skipped_blocks - skipped_before))
+      .str("kalshi_fair_price", rel::fair_price_coherent() ? "coherent" : "free");
   if (journal_) journal_->write(r, now_);
 }
 
@@ -297,10 +298,23 @@ void Replay::apply_book(const ReplayEvent& ev) {
     const int best_after = lv.empty() ? -1 : lv.front().key;
     best_changed = best_before != best_after || key == best_after;
   } else {  // best: venue-reported best quotes
-    if (book.check_reported(ev.bid, ev.ask))
-      ++book_agree;
-    else
-      ++book_disagree;
+    // A book already invalid has nothing to check: counting it would turn one
+    // disagreement into a run of them until the next snapshot.
+    if (!book.has_snapshot()) {
+      ++book_unchecked;
+    } else {
+      std::vector<std::pair<Side, int>> dropped;
+      switch (book.reconcile_reported(ev.bid, ev.ask, &dropped)) {
+        case 0: ++book_agree; break;
+        case 1:
+          ++book_repaired;
+          for (const auto& [s, key] : dropped) display(s, key, 0);
+          break;
+        default:
+          ++book_disagree;
+          if (resnap.size() < 100000) resnap.push_back(ev.id);  // the live app asks the venue for a fresh snapshot
+      }
+    }
   }
   detector_.touch(ev.id, best_changed);
 }

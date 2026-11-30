@@ -49,6 +49,33 @@ void Book::invalidate() noexcept {
   snapshot_ = false;
 }
 
+int Book::reconcile_reported(std::optional<double> best_bid, std::optional<double> best_ask,
+                             std::vector<std::pair<Side, int>>* dropped) {
+  const int theirs_bid = best_bid ? px_key(*best_bid) : -1;
+  const int theirs_ask = best_ask ? px_key(*best_ask) : -1;
+  bool trimmed = false;
+  // Bids are descending: drop those above the venue's best (all of them when it reports none).
+  while (!bids_.empty() && (theirs_bid < 0 || bids_.front().key > theirs_bid)) {
+    if (dropped) dropped->emplace_back(Side::bid, bids_.front().key);
+    bids_.erase(bids_.begin());
+    trimmed = true;
+  }
+  // Asks are ascending: drop those below the venue's best.
+  while (!asks_.empty() && (theirs_ask < 0 || asks_.front().key < theirs_ask)) {
+    if (dropped) dropped->emplace_back(Side::ask, asks_.front().key);
+    asks_.erase(asks_.begin());
+    trimmed = true;
+  }
+  if (check_reported(best_bid, best_ask)) {
+    if (trimmed) {
+      --agreements;
+      ++repairs;
+    }
+    return trimmed ? 1 : 0;
+  }
+  return 2;
+}
+
 double Book::size_at(Side side, int key) const noexcept {
   const auto& v = levels(side);
   auto& mv = const_cast<std::vector<Level>&>(v);

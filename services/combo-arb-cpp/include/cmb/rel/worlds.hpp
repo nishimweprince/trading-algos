@@ -61,6 +61,15 @@ bool enumerate_rows(int n, const std::vector<Row>& rows, WorldSet& out, std::siz
 // Kalshi: unresolved markets "settle at the fair price" on cancellation or abandonment.
 [[nodiscard]] bool fair_price_settlement(const std::string& rules);
 
+// Kalshi "fair price" settlement taken as coherent across a block's members
+// (CMB_KALSHI_FAIR_PRICE=coherent, paper only, 2026-11-30): fair prices that are
+// consistent with some distribution over the played outcomes make a no-result
+// world a mix of played worlds, so it adds nothing and is left out. Applies only
+// where every member settles at a fair price or states nothing (Kalshi-only
+// blocks); a member with a definite no-result value keeps the world.
+void set_fair_price_coherent(bool on) noexcept;
+[[nodiscard]] bool fair_price_coherent() noexcept;
+
 // A void/cancel world from rule text (PLAN §6.7): added if any member's rules
 // name a no-result case; each member pays its no_result_value (kFree when its
 // rules say nothing usable). Returns whether a world was added.
