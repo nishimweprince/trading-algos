@@ -1,0 +1,214 @@
+# sx-paper: plan
+
+SX Bet paper trading with Polymarket (international) as the second venue. Two strategies,
+kept in separate ledgers:
+
+- **A. Guaranteed-at-entry scanner**: the in-play hedging spec (Nov 28, 2026). Legs whose
+  worst-case payoff over every final score beats their cost after fees.
+- **B. Maker-hedge (new edge)**: rest quotes on SX and hedge each fill at once on
+  Polymarket. It is **not guaranteed at entry**, because the hedge price is known only
+  after the fill. It is therefore a separate study with its own pre-registered gate (M0,
+  M5) and never counts toward A's P&L.
+
+Nothing in this package signs or sends an order. Status: 2026-11-28. Probe built; history
+screen run; live recorder validated on a 45-minute sample. Scanner core (guarantee,
+detector, executor) built and tested offline.
+
+---
+
+## 1. Facts measured on 2026-11-28
+
+| Fact | Value | Source |
+|---|---|---|
+| SX in-play taker delay | NBA 4 s, NHL 5 s, NFL 3 s, EPL / UCL 6 s, La Liga / Serie A / Ligue 1 6 s, MLB 5 s; sport defaults 8 s (soccer 10 s, tennis 5 s); pregame 0 | `GET /metadata/obv3` → `bettingDelay` |
+| What the delay does | Only orders that take liquidity wait. They match against the book as it stands when the delay ends, and cancelling during the wait does not stop the match | docs.sx.bet/developers/betting-delays |
+| SX fees | Per account, charged on the **profit** of a winning leg (`makerPayoutFee`, `takerPayoutFee`); losing and void legs pay nothing | `GET /user/fees-v3` with the owner's read-only key, 2026-11-29: **maker 0**, taker 0.01, parlay maker/taker 0.05, refund 0 |
+| SX units | Odds = implied probability × 1e20 in the order placer's frame; USDC has 6 decimals; ladder step 0.125%; min order 1 USDC | metadata, docs |
+| SX public data | Only `/metadata/obv3`, `/trades-v3/public` (taker-side tape), `/markets/active`, `/leagues`. Order book and best odds need a key | auth matrix |
+| SX tape timing | `betTime` is the **fill** time: tape lag is 2.9 s pregame vs 3.2 s in-play, against an 8 s median delay | probe smoke run, 9 bets |
+| SX traffic (24 h to Sat 21:00 UTC) | 7,721 single bets, $1.54M ($64k/h), 13% in-play by $; stake p50 $33, p90 $424 | history screen |
+| Biggest SX books | NCAAF spreads $283k/day, NCAAF ML $103k, NCAAF totals $98k, Ligue 1 1X2 $97k, NBA spreads $64k, La Liga 1X2 $59k, NBA totals $56k, NHL ML $51k | history screen |
+| Mapped to Polymarket | 60% of SX $ (half-point lines, OT-matched types, team + start time) | history screen |
+| Polymarket order hold | NBA 0 s; soccer 1 s (`secondsDelay`) | Gamma |
+| Polymarket Gamma | `/events` with limit > 50 is served gzip-only | Gamma error text |
+
+## 2. Probe (M0): maker or taker?
+
+### 2.1 History screen (public data, Polymarket price per minute as fair)
+
+`t` is the SX taker's price and `m` is Polymarket's last per-minute price.
+Upper-bound profit assumes 100% capture.
+
+| Phase | Bets | Median t − m | p10 / p90 | Maker ≥ 0.5¢ (h = 1¢, fee 0) | Taker ≥ 0.5¢ (h = 1¢, fee 0) |
+|---|---|---|---|---|---|
+| Pregame | 4,136 | +0.38¢ | −0.9 / +1.3¢ | 48 bets (1%), $179/day | 47 bets (1%), $242/day |
+| In-play | 234 | +0.50¢ | −1.1 / +3.4¢ | 39 bets (17%), $354/day | 8 bets (3%), $27/day |
+
+Reading:
+- Pregame SX prices sit within about 1¢ of Polymarket. Neither side clears fees often.
+- In-play is skewed toward the maker: SX takers pay above Polymarket in 17% of
+  in-play bets, against 3% the other way. That fits makers pricing for the delay. It may
+  also be an artefact of per-minute Polymarket prices going stale after a score. Only the
+  live recorder can tell these apart.
+- At a 2% SX maker fee most of the pregame edge disappears. The account's real fee
+  decides the pregame case.
+
+### 2.2 Live recorder (sub-second)
+
+`sxp-probe-live` records the SX tape and Polymarket best bid and ask for every SX market
+that maps. `sxp-probe-report` scores the recording. Maker rule:
+
+- **Quote up:** the quote is up at fill time T only if
+  `t − ask_x(T − react) − pm_fee − r_sx·t ≥ θ`. Otherwise we would have cancelled
+  inside the taker's delay.
+- **Realized:** the same edge with `ask_x(T + react + pm_delay)`.
+- Markouts are taken at +5, +30 and +60 s.
+
+### 2.3 PRE-REGISTERED GATE (fixed 2026-11-28, before any multi-day data)
+
+Primary test, on one continuous VM recording of at least 7 days, with these parameters
+fixed in advance: react 250 ms, θ 0.5¢, capture 25%, `--sx-maker-fee` = the account's
+real `makerPayoutFee` (0 until a key exists; the gate must be re-run with the real
+value before M5).
+
+- **PASS** requires all four:
+  - at least 300 quote-up fills
+  - across at least 50 distinct SX events
+  - a mean realized edge of at least +0.50¢ per share
+  - t ≥ 2.0
+- **Secondary (reported, not gating):** the same numbers by phase (pregame or in-play)
+  and by class (soccer, basketball, football, hockey); depth-ok share; cancelled-fill
+  edge; markouts.
+- **On PASS:** build M5 (maker paper on the real SX book) before A's executor.
+- **On FAIL:** drop B, record the verdict, and continue A alone.
+- A run that changes parameters after seeing the data is void and must restart the clock.
+- **Window log.** The first window ran 2026-11-28 21:43Z on the pre-restyle build. It was
+  restarted (owner's decision, 2026-11-29) to ship the restyled page in one redeploy. The
+  second window ran from 2026-11-28 22:41:04Z (build `b4ba9339`). It was restarted again at
+  the owner's request to ship the green/red page tones. The current window started
+  **2026-11-28 23:18:46Z** (build `e8f6fec9`); the probe code is frozen until
+  **2026-12-05 23:18Z**. Scoring parameters and the gate are unchanged throughout. With
+  sx-paper-venues on the same core, the probe's Polymarket frame lag stayed at p50 44 ms /
+  p99 409 ms (baseline 43 / 493 ms).
+
+- **Window 4 ended early.** The window that started 2026-11-28 23:18:46Z was OOM-killed at
+  the unit's 2 GB cap at **2026-11-29 15:53:02Z, after 16.6 h**. systemd restarted the probe
+  at 15:53:13Z into `live-20261129T1553Z` on the same leaking build; that run is void and
+  was stopped for the fix. Cause: httpx Response cycles (Response ↔ BoundAsyncStream) sit
+  in Python 3.14's old GC generation, so every SX tape page stayed resident (652 dead
+  Responses, 163 MB after 30 min; one `gc.collect()` freed them in 63 ms). Window 4 is a
+  **pilot** (§2.4) and does not count toward the gate.
+
+### 2.3a AMENDMENTS (fixed 2026-11-29, before window 5 started)
+
+These were written after the window-4 pilot was scored. The primary gate is unchanged.
+The two added conditions only tighten it, and the pilot would already pass both, so
+neither was chosen to rescue a result.
+
+1. **Fee value settled.** The account's `makerPayoutFee` is **0** (read 2026-11-29). The
+   gate runs with `--sx-maker-fee 0` as the real value. Re-read `fees-v3` on the gate day.
+   If the value has changed, also run the gate with the new value. Both runs must PASS.
+2. **Two added PASS conditions** (all six must hold):
+   - an event-clustered t ≥ 2.0 (one mean per SX event, t over events), since fills
+     within a game are correlated
+   - a share-weighted mean realized edge > 0¢/sh, since the per-fill mean gives a
+     $5 bet the same weight as a $500 one
+   Both are printed by `sxp-probe-report`.
+3. **Continuity.** The 7 days must come from one process with no restarts. Any restart
+   (crash, OOM, deploy, host reboot) restarts the clock from the new run's start, with no
+   stitching of segments. The status page now shows RSS (cap 2 GB) and GC time, so a
+   leak is visible before it kills the run.
+4. **Code changes in window 5's build** (`sxp-probe-live`, `sxp-probe-report`). None of
+   them touch scoring (`score.py` is unchanged):
+   - a full `gc.collect()` every 30 s
+   - retirement of Polymarket shards whose tokens mostly left the catalog
+   - pruning of mapping rows over 24 h past the catalog window
+   - a report that keeps only the book rows around each scored instant; it is
+     byte-identical to the old report on window 1 (277/277 bets)
+5. **Window log after the amendments.**
+   - Window 5 ran from 2026-11-29 16:36:15Z on build `06daab13` (`live-20261129T1636Z`).
+     It was restarted after 19 minutes: its Python heap was flat, but glibc held freed
+     memory and RSS rose 3.5 MB/min (one `malloc_trim` took it from 225 to 109 MB). The
+     30 s GC tick now also trims. The restart also deployed `sxp-books`, a separate unit.
+   - **Window 6 (current)** started **2026-11-29 16:55:48Z** on build `2c6faa54`
+     (`live-20261129T1655Z`). It is frozen until **2026-12-06 16:55Z** and is scored with
+     `sxp-probe-report` and the six conditions above. Fees recorded at start: maker 0,
+     taker 0.01. The scoring code is unchanged since `e8f6fec9`.
+
+### 2.4 Window-4 pilot (16.6 h, 2026-11-28 23:18Z to 2026-11-29 15:53Z; not counted)
+
+Pre-registered parameters (react 250 ms, θ 0.5¢, capture 25%, maker fee 0). Fill time
+is `bet`: tape lag is 1.69 s pregame and 1.65 s in-play against a 10 s median in-play
+delay, so `betTime` is the fill time.
+
+| Cut | Quote-up fills | Events | Mean ¢/sh | t |
+|---|---|---|---|---|
+| All (gate) | 282 | 82 | +0.89 | 3.95 |
+| Event-clustered | | 82 | +0.87 | 4.9 |
+| Share-weighted | 282 | | +0.60 | |
+| In-play | 247 | 69 | +0.96 | 3.75 |
+| Pregame | 35 | 22 | +0.40 | 2.3 |
+| Excluding NCAAF | 175 | 66 | +1.01 | 5.0 |
+| First / second half of fills | 141 / 141 | | +1.13 / +0.66 | 5.7 / 1.6 |
+
+- Paper profit at 25% capture was $134, of which NCAAF supplied $87 (Thanksgiving
+  weekend). Fills of $200 or more averaged +0.24¢ (t 0.5).
+- The hedge decays between T − 250 ms and the hedge instant: −0.84¢ in-play. Fills our
+  rule would have cancelled average −1.49¢. 12% of quote-up fills lack top-of-book hedge
+  depth, and those average +0.33¢.
+- Exploratory sensitivity: react 100 ms +1.07¢, 1 s +0.71¢. A 1% maker fee gives +0.84¢
+  (t 3.5), 2% gives t 1.8. Both are moot now that the fee is 0.
+- Pregame is weak, as in the history screen. In-play carries the result.
+
+Known biases of the probe, to report alongside the result:
+- **Capture.** We assume our quote would have received 25% of each fill at the tape
+  price. We do not see the SX book (it needs a key), so queue position is unknown.
+- **Selection.** We observe the flow that existing quotes attracted. Our own quote could
+  change who trades.
+- **Depth.** The hedge depth is top-of-book only. The depth-ok share is reported.
+- **Settlement.** SX voids (`NO_CONTEST`) refund, while a Polymarket void may resolve
+  50/50. Soccer 1X2 is 90-minute play on both venues.
+
+## 3. Layout
+
+```
+src/sx_paper/
+  units.py       SX/PM units, fees (SX on profit, PM r·p·(1−p)), maker/taker edge formulas
+  sx.py          read-only SX client (public routes)
+  poly.py        read-only Polymarket client (Gamma events, CLOB price history)
+  match.py       SX outcome -> Polymarket token (strict: OT-matched, half-point lines)
+  guarantee.py   G = worst case over final scores (spec "Profit condition")
+  detector.py    pairs + soccer 1X2 triples over one game's outcomes (strategy A)
+  executor.py    SimExecutor (arrival-time book walk, alpha haircut, FAK, retry, unwind)
+  maker.py       quote floor, ladder rounding, SX maker frame, cancel rule (strategy B)
+  sx_book.py     SX orderbook_v3 state (dedupe, versions, maker->taker frame)  [needs key]
+  probe/         history screen, live recorder + status page (pk-pmus design), report (M0)
+  venues/        sx-paper-venues: Kalshi, Polymarket US, Polymarket, Matchbook, Smarkets,
+                 SX tape adapters; cross-venue catalog; window and hedge scoring (VENUES.md)
+tests/           47 tests: spec checklist (fees, G per relation, 3¢ gap/2¢ reject, leg break)
+```
+
+## 4. Milestones
+
+| M | What | Needs | Exit |
+|---|---|---|---|
+| M0 | Probe: 7-day VM recording + report against §2.3 | VM | Gate verdict written here |
+| M0v | Cross-venue monitor (sx-paper-venues): coverage, windows, hedge quality per venue | Running beside M0 | Window and hedge stats per venue pair after 7 days; decides which venue joins A's executor |
+| M1 | SX account + API key: `fees-v3`, `orderbook_v3` WebSocket, verify `sx_book` field names, record SX books beside the tape. **Built 2026-11-29:** read-only key, fees read (maker 0), fields verified (`size`, not `totalSize`), `sxp-books` recording every event in the probe's leagues | Key (no funds) | 24 h of SX books on tape |
+| M2 | Mapper rule checks: void rules per league, soccer 90-minute text, overtime, and SX quarter and whole lines (split or push) | M1 | Every admitted pair has a rules hash on both legs |
+| M3 | Strategy A offline: detector over the recorded books; windows per game, duration, G at depth, G after the SX delay | M1–M2 | Window stats by relation |
+| M4 | Strategy A shadow: `SimExecutor` live and in nightly replay; spec parameter sweep; spec acceptance gates | M3 | Spec gates |
+| M5 | Strategy B paper on the real SX book: queue position from `orderbook_v3`, our quote's price/time priority, fills from the tape, hedge on recorded Polymarket books | M0 PASS, M1 | Second PREREG (written before M5 starts) |
+| M6 | Live micro, $100 episode cap, NBA first; maker heartbeat (`POST /heartbeat/v3`) armed | Gates; Polymarket from an unblocked host (Dublin) | Spec gates live |
+
+## 5. Risks
+
+- **SX fee rate.** Settled: maker 0 and taker 1% on profit (2026-11-29). SX can change
+  per-account fees, so re-read `fees-v3` before M5 and M6.
+- **Capital is split across chains.** SX collateral is USDC on SX Rollup (chain 4162);
+  Polymarket is on Polygon. Each hedge pair locks collateral on both until settlement.
+- **Polymarket orders are geoblocked from the US and France** (memory: Contabo FR is
+  blocked; Ashburn is close-only). The hedge leg must run from an unblocked host.
+- **Tape lag of about 3 s.** Live, the maker learns of a fill from the account channel
+  (`account:fills_v3`), not the public tape. The probe uses the tape's server
+  timestamps, so the lag does not bias it.

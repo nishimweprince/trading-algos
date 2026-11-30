@@ -1,0 +1,68 @@
+{
+ "events": [
+  {
+   "slug": "nba-orl-was-2026-11-28",
+   "title": "ORL Magic vs. WAS Wizards",
+   "startTime": "2026-11-28T22:00:00Z",
+   "live": false,
+   "ended": false,
+   "period": "NS",
+   "closed": false,
+   "teams": [
+    {
+     "name": "Orlando Magic",
+     "abbreviation": "orl",
+     "alias": "Orlando Magic"
+    },
+    {
+     "name": "Washington Wizards",
+     "abbreviation": "was",
+     "alias": "Washington Wizards"
+    }
+   ],
+   "markets": [
+    {
+     "slug": "aec-nba-orl-was-2026-11-28",
+     "sportsMarketType": "basketball_team_full_game_winner",
+     "question": "Who will win in the upcoming basketball event ORL Magic vs WAS Wizards scheduled for November 28, 2026 at 10:00 PM UTC?",
+     "outcomes": "[\"Magic\",\"Wizards\"]",
+     "feeCoefficient": 0.11,
+     "closed": false,
+     "active": true
+    }
+   ]
+  },
+  {
+   "slug": "nba-bkn-cha-2026-11-28",
+   "title": "BKN Nets vs. CHA Hornets",
+   "startTime": "2026-11-28T23:00:00Z",
+   "live": null,
+   "ended": null,
+   "period": "NS",
+   "closed": false,
+   "teams": [
+    {
+     "name": "Brooklyn Nets",
+     "abbreviation": "bkn",
+     "alias": "Brooklyn Nets"
+    },
+    {
+     "name": "Charlotte Hornets",
+     "abbreviation": "cha",
+     "alias": "Charlotte Hornets"
+    }
+   ],
+   "markets": [
+    {
+     "slug": "aec-nba-bkn-cha-2026-11-28",
+     "sportsMarketType": "basketball_team_full_game_winner",
+     "question": "Who will win in the upcoming basketball event BKN Nets vs CHA Hornets scheduled for November 28, 2026 at 11:00 PM UTC?",
+     "outcomes": "[\"Nets\",\"Hornets\"]",
+     "feeCoefficient": 0.11,
+     "closed": false,
+     "active": true
+    }
+   ]
+  }
+ ]
+}

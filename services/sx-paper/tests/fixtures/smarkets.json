@@ -1,0 +1,349 @@
+{
+ "event": {
+  "bet_allowed": true,
+  "bettable": true,
+  "chart_time_period": null,
+  "created": "2026-11-11T21:45:09.657341Z",
+  "description": null,
+  "display_order": -6,
+  "end_date": null,
+  "full_slug": "/sport/basketball/nba/2026/11/28/22-00/orlando-magic-at-washington-wizards",
+  "hidden": false,
+  "id": "45436943",
+  "inplay_enabled": true,
+  "modified": "2026-11-28T22:06:41.089395Z",
+  "name": "Orlando Magic at Washington Wizards",
+  "parent_id": "19694311",
+  "seo_description": null,
+  "short_name": null,
+  "slug": "orlando-magic-at-washington-wizards",
+  "special_rules": null,
+  "start_date": "2026-11-28",
+  "start_datetime": "2026-11-28T22:00:00Z",
+  "state": "upcoming",
+  "super_sub_enabled": false,
+  "type": "basketball_match",
+  "venue": {
+   "capacity": 20356,
+   "city": "Washington, D.C.",
+   "country_code": "USA",
+   "country_name": "USA",
+   "latitude": 38.898056,
+   "longitude": -77.020833,
+   "name": "Capital One Arena",
+   "neutral": false
+  }
+ },
+ "markets": [
+  {
+   "bet_delay": 0,
+   "cashout_enabled": true,
+   "categories": [
+    "winner",
+    "popular",
+    "bet_builder"
+   ],
+   "category": "winner",
+   "complete": true,
+   "contract_selections": null,
+   "created": "2026-11-27T23:37:40.985Z",
+   "description": "",
+   "display_order": 0,
+   "display_type": "default",
+   "event_id": "45436943",
+   "hidden": false,
+   "id": "181853805",
+   "info": {
+    "reason": ""
+   },
+   "inplay_enabled": true,
+   "market_type": {
+    "name": "WINNER_2_WAY"
+   },
+   "modified": "2026-11-28T20:16:29.144Z",
+   "name": "Winner (including overtime)",
+   "slug": "winner",
+   "state": "open",
+   "winner_count": 1
+  },
+  {
+   "bet_delay": 0,
+   "cashout_enabled": true,
+   "categories": [
+    "handicap",
+    "popular",
+    "bet_builder"
+   ],
+   "category": "handicap",
+   "complete": true,
+   "contract_selections": null,
+   "created": "2026-11-28T00:08:15.472Z",
+   "description": "",
+   "display_order": 102,
+   "display_type": "default",
+   "event_id": "45436943",
+   "hidden": false,
+   "id": "181858793",
+   "info": {
+    "reason": ""
+   },
+   "inplay_enabled": true,
+   "market_type": {
+    "name": "HANDICAP",
+    "param": "1.0"
+   },
+   "modified": "2026-11-28T20:16:29.144Z",
+   "name": "Magic -1.0 / Wizards +1.0 (including overtime)",
+   "slug": "handicap-washington-wizards-plus-1.0",
+   "state": "open",
+   "winner_count": 1
+  },
+  {
+   "bet_delay": 0,
+   "cashout_enabled": true,
+   "categories": [
+    "popular",
+    "players",
+    "bet_builder"
+   ],
+   "category": "popular",
+   "complete": true,
+   "contract_selections": null,
+   "created": "2026-11-23T00:23:07.786Z",
+   "description": "",
+   "display_order": 650,
+   "display_type": "default",
+   "event_id": "45436943",
+   "hidden": false,
+   "id": "180683457",
+   "info": {
+    "is_alternate": true,
+    "reason": ""
+   },
+   "inplay_enabled": false,
+   "market_type": {
+    "name": "PLAYER_POINTS",
+    "params": {
+     "PLAYER_ID": "1241585",
+     "PLAYER_NAME": "Jalen Suggs",
+     "TOTAL": "19.5"
+    }
+   },
+   "modified": "2026-11-28T21:34:01.721Z",
+   "name": "Jalen Suggs 19.5 Points",
+   "slug": "1241585-jalen-suggs-over-under-19.5-points",
+   "state": "open",
+   "winner_count": 1
+  }
+ ],
+ "contracts": [
+  {
+   "competitor_id": null,
+   "contract_type": {
+    "name": "UNDER"
+   },
+   "created": "2026-11-23T00:23:07.810Z",
+   "display_order": 0,
+   "hidden": false,
+   "id": "497768925",
+   "info": {},
+   "market_id": "180683457",
+   "modified": "2026-11-23T00:23:07.810Z",
+   "name": "Under 19.5 points",
+   "outcome_timestamp": null,
+   "slug": "under",
+   "state_or_outcome": "open"
+  },
+  {
+   "competitor_id": null,
+   "contract_type": {
+    "name": "OVER"
+   },
+   "created": "2026-11-23T00:23:07.810Z",
+   "display_order": 100,
+   "hidden": false,
+   "id": "497768926",
+   "info": {},
+   "market_id": "180683457",
+   "modified": "2026-11-23T00:23:07.810Z",
+   "name": "Over 19.5 points",
+   "outcome_timestamp": null,
+   "slug": "over",
+   "state_or_outcome": "open"
+  },
+  {
+   "competitor_id": 26803367,
+   "contract_type": {
+    "name": "AWAY"
+   },
+   "created": "2026-11-27T23:37:41.000Z",
+   "display_order": 0,
+   "hidden": false,
+   "id": "500780287",
+   "info": {},
+   "market_id": "181853805",
+   "modified": "2026-11-27T23:37:41.000Z",
+   "name": "Magic",
+   "outcome_timestamp": null,
+   "slug": "away",
+   "state_or_outcome": "open"
+  },
+  {
+   "competitor_id": 26803310,
+   "contract_type": {
+    "name": "HOME"
+   },
+   "created": "2026-11-27T23:37:41.000Z",
+   "display_order": 100,
+   "hidden": false,
+   "id": "500780286",
+   "info": {},
+   "market_id": "181853805",
+   "modified": "2026-11-27T23:37:41.000Z",
+   "name": "Wizards",
+   "outcome_timestamp": null,
+   "slug": "home",
+   "state_or_outcome": "open"
+  },
+  {
+   "competitor_id": 26803367,
+   "contract_type": {
+    "name": "AWAY"
+   },
+   "created": "2026-11-28T00:08:15.476Z",
+   "display_order": 0,
+   "hidden": false,
+   "id": "500791513",
+   "info": {},
+   "market_id": "181858793",
+   "modified": "2026-11-28T00:08:15.476Z",
+   "name": "Magic -1.0",
+   "outcome_timestamp": null,
+   "slug": "away",
+   "state_or_outcome": "open"
+  },
+  {
+   "competitor_id": 26803310,
+   "contract_type": {
+    "name": "HOME"
+   },
+   "created": "2026-11-28T00:08:15.476Z",
+   "display_order": 100,
+   "hidden": false,
+   "id": "500791514",
+   "info": {},
+   "market_id": "181858793",
+   "modified": "2026-11-28T00:08:15.476Z",
+   "name": "Wizards +1.0",
+   "outcome_timestamp": null,
+   "slug": "home",
+   "state_or_outcome": "open"
+  }
+ ],
+ "quotes": {
+  "497768925": {
+   "bids": [
+    {
+     "price": 8197,
+     "quantity": 109796
+    }
+   ],
+   "offers": [
+    {
+     "price": 9524,
+     "quantity": 1890756
+    }
+   ]
+  },
+  "497768926": {
+   "bids": [
+    {
+     "price": 952,
+     "quantity": 945378
+    }
+   ],
+   "offers": [
+    {
+     "price": 1961,
+     "quantity": 111954
+    }
+   ]
+  },
+  "500780286": {
+   "bids": [
+    {
+     "price": 3333,
+     "quantity": 18145796
+    },
+    {
+     "price": 3175,
+     "quantity": 8563600
+    }
+   ],
+   "offers": [
+    {
+     "price": 3425,
+     "quantity": 5191330
+    },
+    {
+     "price": 3497,
+     "quantity": 5392800
+    },
+    {
+     "price": 4098,
+     "quantity": 21132398
+    }
+   ]
+  },
+  "500780287": {
+   "bids": [
+    {
+     "price": 6579,
+     "quantity": 1284007
+    },
+    {
+     "price": 6536,
+     "quantity": 17101425
+    },
+    {
+     "price": 6452,
+     "quantity": 6088300
+    }
+   ],
+   "offers": [
+    {
+     "price": 6757,
+     "quantity": 95232425
+    }
+   ]
+  },
+  "500791513": {
+   "bids": [
+    {
+     "price": 6250,
+     "quantity": 716112
+    }
+   ],
+   "offers": [
+    {
+     "price": 6944,
+     "quantity": 3335965
+    }
+   ]
+  },
+  "500791514": {
+   "bids": [
+    {
+     "price": 3125,
+     "quantity": 716472
+    }
+   ],
+   "offers": [
+    {
+     "price": 3788,
+     "quantity": 3240820
+    }
+   ]
+  }
+ }
+}

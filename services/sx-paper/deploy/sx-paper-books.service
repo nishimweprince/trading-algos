@@ -1,0 +1,23 @@
+[Unit]
+Description=sx-paper SX order book recorder (orderbook_v3 over Centrifugo; read-only key) + status 127.0.0.1:8094
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sxp
+Group=sxp
+EnvironmentFile=/etc/sx-paper.env
+Environment=SXP_DATA=/opt/sx-paper/data
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/sx-paper
+ExecStart=/opt/sx-paper/venv/bin/sxp-books --ui-host 127.0.0.1 --ui-port 8094
+Restart=always
+RestartSec=10
+# Same core as the probe but lower priority (Nice 15 vs 10): the probe's frame lag wins.
+CPUAffinity=1
+Nice=15
+CPUQuota=50%
+MemoryMax=800M
+
+[Install]
+WantedBy=multi-user.target

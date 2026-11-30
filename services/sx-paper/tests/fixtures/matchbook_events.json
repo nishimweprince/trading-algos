@@ -1,0 +1,1095 @@
+{
+ "events": [
+  {
+   "id": 34677320377500023,
+   "name": "Palmeiras vs Estudiantes de La Plata",
+   "sport-id": 15,
+   "start": "2026-11-28T20:03:00.000Z",
+   "in-running-flag": true,
+   "allow-live-betting": true,
+   "category-id": [
+    15,
+    410468520880009,
+    439632610550010,
+    531243058310010,
+    2365705794450008,
+    33460183182400047
+   ],
+   "status": "open",
+   "volume": 37811.45699,
+   "markets": [
+    {
+     "live": true,
+     "event-id": 34677320377500023,
+     "id": 34677320384400023,
+     "name": "Match Odds",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:03:00.000Z",
+     "status": "open",
+     "market-type": "one_x_two",
+     "type": "multirunner",
+     "handicap": 0.0,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 16765.95812,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "withdrawn": false,
+       "prices": [],
+       "last-price-update-time": "2026-11-28T22:01:43.217Z",
+       "event-id": 34677320377500023,
+       "id": 34677320386001023,
+       "market-id": 34677320384400023,
+       "name": "Palmeiras",
+       "status": "open",
+       "volume": 14618.6345,
+       "event-participant-id": 34677320383000023
+      },
+      {
+       "withdrawn": false,
+       "prices": [
+        {
+         "available-amount": 4.78732,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1000.0,
+         "decimal-odds": 1000.0,
+         "side": "back",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:02:52.101Z",
+       "event-id": 34677320377500023,
+       "id": 34677320386300023,
+       "market-id": 34677320384400023,
+       "name": "Estudiantes de La Plata",
+       "status": "open",
+       "volume": 911.78916,
+       "event-participant-id": 34677320383400023
+      },
+      {
+       "withdrawn": false,
+       "prices": [
+        {
+         "available-amount": 70.39759,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 7.8,
+         "decimal-odds": 7.8,
+         "side": "back",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:03:16.167Z",
+       "event-id": 34677320377500023,
+       "id": 34677320386500023,
+       "market-id": 34677320384400023,
+       "name": "Draw",
+       "status": "open",
+       "volume": 1235.53446
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34677320377500023,
+     "id": 34677327218200023,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:03:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 1.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 819.24853,
+     "back-overround": 104.49479,
+     "lay-overround": 95.92592,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "withdrawn": false,
+       "prices": [
+        {
+         "available-amount": 20.05888,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 13.5,
+         "decimal-odds": 13.5,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 163.76236,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 12.0,
+         "decimal-odds": 12.0,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 25.4925,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 11.0,
+         "decimal-odds": 11.0,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 16.5043,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 30.0,
+         "decimal-odds": 30.0,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 28.38883,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 36.0,
+         "decimal-odds": 36.0,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 4.78732,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 38.0,
+         "decimal-odds": 38.0,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:03:24.529Z",
+       "event-id": 34677320377500023,
+       "id": 34677327220701023,
+       "market-id": 34677327218200023,
+       "name": "OVER 1.5",
+       "status": "open",
+       "handicap": 1.5,
+       "volume": 516.09274
+      },
+      {
+       "withdrawn": false,
+       "prices": [
+        {
+         "available-amount": 1345.13022,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.03,
+         "decimal-odds": 1.03,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 1359.59973,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.02,
+         "decimal-odds": 1.02,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 1518.77825,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.01,
+         "decimal-odds": 1.01,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 250.73604,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.08,
+         "decimal-odds": 1.08,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 1660.00438,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.09,
+         "decimal-odds": 1.09,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 412.9067,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.1,
+         "decimal-odds": 1.1,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:03:24.529Z",
+       "event-id": 34677320377500023,
+       "id": 34677327220901023,
+       "market-id": 34677327218200023,
+       "name": "UNDER 1.5",
+       "status": "open",
+       "handicap": 1.5,
+       "volume": 303.15579
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34677320377500023,
+     "id": 34677322846100023,
+     "name": "Handicap",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:03:00.000Z",
+     "status": "open",
+     "market-type": "handicap",
+     "type": "binary",
+     "handicap": -0.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 1841.2179,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "withdrawn": false,
+       "prices": [
+        {
+         "available-amount": 183.85716,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 2.16,
+         "decimal-odds": 2.16,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:02:10.398Z",
+       "event-id": 34677320377500023,
+       "id": 34677322848100023,
+       "market-id": 34677322846100023,
+       "name": "Palmeiras -0.5",
+       "status": "open",
+       "handicap": -0.5,
+       "volume": 1391.93016,
+       "event-participant-id": 34677320383000023
+      },
+      {
+       "withdrawn": false,
+       "prices": [
+        {
+         "available-amount": 213.2743,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.86,
+         "decimal-odds": 1.86,
+         "side": "back",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:02:10.398Z",
+       "event-id": 34677320377500023,
+       "id": 34677322848401023,
+       "market-id": 34677322846100023,
+       "name": "Estudiantes de La Plata +0.5",
+       "status": "open",
+       "handicap": 0.5,
+       "volume": 449.28774,
+       "event-participant-id": 34677320383400023
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34677320377500023,
+     "id": 34677322847200023,
+     "name": "Handicap",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:03:00.000Z",
+     "status": "open",
+     "market-type": "handicap",
+     "type": "binary",
+     "handicap": -1.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 148.3626,
+     "back-overround": 118.03922,
+     "lay-overround": 81.81818,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "withdrawn": false,
+       "prices": [
+        {
+         "available-amount": 32.30546,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 5.0,
+         "decimal-odds": 5.0,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 2.80848,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 55.0,
+         "decimal-odds": 55.0,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:02:04.550Z",
+       "event-id": 34677320377500023,
+       "id": 34677322850801023,
+       "market-id": 34677322847200023,
+       "name": "Palmeiras -1.5",
+       "status": "open",
+       "handicap": -1.5,
+       "volume": 0.0,
+       "event-participant-id": 34677320383000023
+      },
+      {
+       "withdrawn": false,
+       "prices": [
+        {
+         "available-amount": 140.42416,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.02,
+         "decimal-odds": 1.02,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 129.22182,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.25,
+         "decimal-odds": 1.25,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:02:04.550Z",
+       "event-id": 34677320377500023,
+       "id": 34677322851001023,
+       "market-id": 34677322847200023,
+       "name": "Estudiantes de La Plata +1.5",
+       "status": "open",
+       "handicap": 1.5,
+       "volume": 148.3626,
+       "event-participant-id": 34677320383400023
+      }
+     ]
+    }
+   ],
+   "meta-tags": [
+    {
+     "id": 15,
+     "name": "Soccer",
+     "type": "SPORT",
+     "url-name": "soccer"
+    },
+    {
+     "id": 410468520880009,
+     "name": "Live Betting",
+     "type": "OTHER",
+     "url-name": "live-betting"
+    },
+    {
+     "id": 439632610550010,
+     "name": "Americas",
+     "type": "COUNTRY",
+     "url-name": "americas"
+    },
+    {
+     "id": 531243058310010,
+     "name": "Copa Libertadores",
+     "type": "COMPETITION",
+     "url-name": "copa-libertadores"
+    },
+    {
+     "id": 2365705794450008,
+     "name": "Regional",
+     "type": "OTHER",
+     "url-name": "regional"
+    },
+    {
+     "id": 33460183182400047,
+     "name": "November 28th 2026",
+     "type": "DATE",
+     "url-name": "november-28th-2026"
+    }
+   ],
+   "trendable": false,
+   "venue": {
+    "external-id": "1541",
+    "name": "Estadio Centenario (Uruguay)",
+    "capacity": 76000
+   },
+   "round": "Final",
+   "season": "2026 Copa Bridgestone Libertadores de Am\u00e9rica"
+  },
+  {
+   "id": 34985274320200002,
+   "name": "Brown Bears at Air Force Falcons",
+   "sport-id": 4,
+   "start": "2026-11-28T20:04:00.000Z",
+   "in-running-flag": true,
+   "allow-live-betting": true,
+   "category-id": [
+    4,
+    410468520880009,
+    1904152202480016,
+    1906107750710001,
+    33460183182400047
+   ],
+   "status": "open",
+   "volume": 0.0,
+   "markets": [
+    {
+     "live": true,
+     "event-id": 34985274320200002,
+     "id": 34985274326100002,
+     "name": "Moneyline",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:04:00.000Z",
+     "status": "open",
+     "market-type": "money_line",
+     "type": "binary",
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [
+        {
+         "available-amount": 239.36616,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.9,
+         "decimal-odds": 1.9,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:02:16.973Z",
+       "event-id": 34985274320200002,
+       "id": 34985274329000002,
+       "market-id": 34985274326100002,
+       "name": "Brown Bears",
+       "status": "open",
+       "volume": 0.0,
+       "event-participant-id": 34985274322303002
+      },
+      {
+       "prices": [
+        {
+         "available-amount": 215.42955,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 2.1,
+         "decimal-odds": 2.1,
+         "side": "back",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:02:16.973Z",
+       "event-id": 34985274320200002,
+       "id": 34985274328800002,
+       "market-id": 34985274326100002,
+       "name": "Air Force Falcons",
+       "status": "open",
+       "volume": 0.0,
+       "event-participant-id": 34985274322100002
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985274320200002,
+     "id": 34985274326500002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:04:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 179.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "event-id": 34985274320200002,
+       "id": 34985274329600002,
+       "market-id": 34985274326500002,
+       "name": "OVER 179.5",
+       "status": "open",
+       "handicap": 179.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "event-id": 34985274320200002,
+       "id": 34985274329801002,
+       "market-id": 34985274326500002,
+       "name": "UNDER 179.5",
+       "status": "open",
+       "handicap": 179.5,
+       "volume": 0.0
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985274320200002,
+     "id": 34985274326801002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:04:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 180.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T19:59:30.234Z",
+       "event-id": 34985274320200002,
+       "id": 34985274330401002,
+       "market-id": 34985274326801002,
+       "name": "OVER 180.5",
+       "status": "open",
+       "handicap": 180.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T19:59:30.234Z",
+       "event-id": 34985274320200002,
+       "id": 34985274330601002,
+       "market-id": 34985274326801002,
+       "name": "UNDER 180.5",
+       "status": "open",
+       "handicap": 180.5,
+       "volume": 0.0
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985274320200002,
+     "id": 34985274327200002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:04:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 181.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "event-id": 34985274320200002,
+       "id": 34985274331201002,
+       "market-id": 34985274327200002,
+       "name": "OVER 181.5",
+       "status": "open",
+       "handicap": 181.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "event-id": 34985274320200002,
+       "id": 34985274331401002,
+       "market-id": 34985274327200002,
+       "name": "UNDER 181.5",
+       "status": "open",
+       "handicap": 181.5,
+       "volume": 0.0
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985274320200002,
+     "id": 34986092750700002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:04:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 158.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T20:00:12.569Z",
+       "event-id": 34985274320200002,
+       "id": 34986092755701002,
+       "market-id": 34986092750700002,
+       "name": "OVER 158.5",
+       "status": "open",
+       "handicap": 158.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T20:00:12.569Z",
+       "event-id": 34985274320200002,
+       "id": 34986092755901002,
+       "market-id": 34986092750700002,
+       "name": "UNDER 158.5",
+       "status": "open",
+       "handicap": 158.5,
+       "volume": 0.0
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985274320200002,
+     "id": 34986092751100002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:04:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 159.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T20:00:02.931Z",
+       "event-id": 34985274320200002,
+       "id": 34986092756601002,
+       "market-id": 34986092751100002,
+       "name": "OVER 159.5",
+       "status": "open",
+       "handicap": 159.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T20:00:02.931Z",
+       "event-id": 34985274320200002,
+       "id": 34986092756801002,
+       "market-id": 34986092751100002,
+       "name": "UNDER 159.5",
+       "status": "open",
+       "handicap": 159.5,
+       "volume": 0.0
+      }
+     ]
+    }
+   ],
+   "meta-tags": [
+    {
+     "id": 4,
+     "name": "Basketball",
+     "type": "SPORT",
+     "url-name": "basketball"
+    },
+    {
+     "id": 410468520880009,
+     "name": "Live Betting",
+     "type": "OTHER",
+     "url-name": "live-betting"
+    },
+    {
+     "id": 1904152202480016,
+     "name": "United States of America",
+     "type": "COUNTRY",
+     "url-name": "united-states-of-america"
+    },
+    {
+     "id": 1906107750710001,
+     "name": "NCAA Division I",
+     "type": "COMPETITION",
+     "url-name": "ncaa-division-i"
+    },
+    {
+     "id": 33460183182400047,
+     "name": "November 28th 2026",
+     "type": "DATE",
+     "url-name": "november-28th-2026"
+    }
+   ],
+   "trendable": false,
+   "venue": {
+    "external-id": "8022",
+    "name": "Clune Arena"
+   },
+   "round": "Division I",
+   "season": "2026/2027 NCAA Division I"
+  },
+  {
+   "id": 34985275197400002,
+   "name": "Liberty Flames at UNC Wilmington Seahawks",
+   "sport-id": 4,
+   "start": "2026-11-28T20:06:00.000Z",
+   "in-running-flag": true,
+   "allow-live-betting": true,
+   "category-id": [
+    4,
+    410468520880009,
+    1904152202480016,
+    1906107750710001,
+    33460183182400047
+   ],
+   "status": "open",
+   "volume": 411.06034,
+   "markets": [
+    {
+     "live": true,
+     "event-id": 34985275197400002,
+     "id": 34985275201000002,
+     "name": "Moneyline",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:06:00.000Z",
+     "status": "open",
+     "market-type": "money_line",
+     "type": "binary",
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 411.06034,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [
+        {
+         "available-amount": 239.35971,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.51,
+         "decimal-odds": 1.51,
+         "side": "back",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 31.93999,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 1.5,
+         "decimal-odds": 1.5,
+         "side": "back",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:01:19.900Z",
+       "event-id": 34985275197400002,
+       "id": 34985275204301002,
+       "market-id": 34985275201000002,
+       "name": "Liberty Flames",
+       "status": "open",
+       "volume": 152.93701,
+       "event-participant-id": 34985275199700002
+      },
+      {
+       "prices": [
+        {
+         "available-amount": 123.38129,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 2.94,
+         "decimal-odds": 2.94,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        },
+        {
+         "available-amount": 15.97,
+         "currency": "EUR",
+         "odds-type": "DECIMAL",
+         "odds": 3.0,
+         "decimal-odds": 3.0,
+         "side": "lay",
+         "exchange-type": "back-lay"
+        }
+       ],
+       "last-price-update-time": "2026-11-28T22:01:19.900Z",
+       "event-id": 34985275197400002,
+       "id": 34985275204100002,
+       "market-id": 34985275201000002,
+       "name": "UNC Wilmington Seahawks",
+       "status": "open",
+       "volume": 258.12333,
+       "event-participant-id": 34985275199500002
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985275197400002,
+     "id": 34985275201500002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:06:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 179.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T21:52:44.643Z",
+       "event-id": 34985275197400002,
+       "id": 34985275205000002,
+       "market-id": 34985275201500002,
+       "name": "OVER 179.5",
+       "status": "open",
+       "handicap": 179.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T21:52:44.643Z",
+       "event-id": 34985275197400002,
+       "id": 34985275205201002,
+       "market-id": 34985275201500002,
+       "name": "UNDER 179.5",
+       "status": "open",
+       "handicap": 179.5,
+       "volume": 0.0
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985275197400002,
+     "id": 34985275201900002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:06:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 180.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T21:54:35.292Z",
+       "event-id": 34985275197400002,
+       "id": 34985275205901002,
+       "market-id": 34985275201900002,
+       "name": "OVER 180.5",
+       "status": "open",
+       "handicap": 180.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T21:54:35.292Z",
+       "event-id": 34985275197400002,
+       "id": 34985275206101002,
+       "market-id": 34985275201900002,
+       "name": "UNDER 180.5",
+       "status": "open",
+       "handicap": 180.5,
+       "volume": 0.0
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985275197400002,
+     "id": 34985275202300002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:06:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 181.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T21:54:35.293Z",
+       "event-id": 34985275197400002,
+       "id": 34985275206801002,
+       "market-id": 34985275202300002,
+       "name": "OVER 181.5",
+       "status": "open",
+       "handicap": 181.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T21:54:35.293Z",
+       "event-id": 34985275197400002,
+       "id": 34985275207100002,
+       "market-id": 34985275202300002,
+       "name": "UNDER 181.5",
+       "status": "open",
+       "handicap": 181.5,
+       "volume": 0.0
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985275197400002,
+     "id": 34993622640200002,
+     "name": "Total",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:06:00.000Z",
+     "status": "open",
+     "market-type": "total",
+     "type": "binary",
+     "handicap": 178.5,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T21:52:44.643Z",
+       "event-id": 34985275197400002,
+       "id": 34993622641000002,
+       "market-id": 34993622640200002,
+       "name": "OVER 178.5",
+       "status": "open",
+       "handicap": 178.5,
+       "volume": 0.0
+      },
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T21:52:44.643Z",
+       "event-id": 34985275197400002,
+       "id": 34993622641201002,
+       "market-id": 34993622640200002,
+       "name": "UNDER 178.5",
+       "status": "open",
+       "handicap": 178.5,
+       "volume": 0.0
+      }
+     ]
+    },
+    {
+     "live": true,
+     "event-id": 34985275197400002,
+     "id": 34985275202700002,
+     "name": "Handicap",
+     "product": "EXCHANGE",
+     "start": "2026-11-28T20:06:00.000Z",
+     "status": "open",
+     "market-type": "handicap",
+     "type": "binary",
+     "handicap": 11,
+     "in-running-flag": true,
+     "allow-live-betting": true,
+     "volume": 0.0,
+     "number-of-winners": 1,
+     "runners": [
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T20:12:21.723Z",
+       "event-id": 34985275197400002,
+       "id": 34985275207902002,
+       "market-id": 34985275202700002,
+       "name": "Liberty Flames +11.0",
+       "status": "open",
+       "handicap": 11,
+       "volume": 0.0,
+       "event-participant-id": 34985275199700002
+      },
+      {
+       "prices": [],
+       "last-price-update-time": "2026-11-28T20:12:21.723Z",
+       "event-id": 34985275197400002,
+       "id": 34985275207701002,
+       "market-id": 34985275202700002,
+       "name": "UNC Wilmington Seahawks -11.0",
+       "status": "open",
+       "handicap": -11,
+       "volume": 0.0,
+       "event-participant-id": 34985275199500002
+      }
+     ]
+    }
+   ],
+   "meta-tags": [
+    {
+     "id": 4,
+     "name": "Basketball",
+     "type": "SPORT",
+     "url-name": "basketball"
+    },
+    {
+     "id": 410468520880009,
+     "name": "Live Betting",
+     "type": "OTHER",
+     "url-name": "live-betting"
+    },
+    {
+     "id": 1904152202480016,
+     "name": "United States of America",
+     "type": "COUNTRY",
+     "url-name": "united-states-of-america"
+    },
+    {
+     "id": 1906107750710001,
+     "name": "NCAA Division I",
+     "type": "COMPETITION",
+     "url-name": "ncaa-division-i"
+    },
+    {
+     "id": 33460183182400047,
+     "name": "November 28th 2026",
+     "type": "DATE",
+     "url-name": "november-28th-2026"
+    }
+   ],
+   "trendable": false,
+   "venue": {
+    "external-id": "8056",
+    "name": "Trask Coliseum"
+   },
+   "round": "Division I",
+   "season": "2026/2027 NCAA Division I"
+  }
+ ]
+}
