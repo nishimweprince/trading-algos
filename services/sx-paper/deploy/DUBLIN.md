@@ -4,6 +4,35 @@
 orders: Ireland is fine (AWS eu-west-1). The US (Hetzner ASH) and France (Contabo) are not.
 The M0 probe, `sxp-books` and `sxp-pregame` stay on Hetzner, untouched.
 
+## 0. Deploy script
+
+[`deploy-dublin.sh`](deploy-dublin.sh) runs sections 1, 2 and 5 below. Run it from the laptop,
+on the branch you want to ship:
+
+```bash
+D=services/sx-paper/deploy/deploy-dublin.sh
+$D HOST -i ~/.ssh/dublin.pem --env-file ~/sx-live.env --mode shadow   # first deploy: shadow
+$D HOST -i ~/.ssh/dublin.pem --smoke --mode shadow                    # smoke test (SX + PM), then shadow
+$D HOST -i ~/.ssh/dublin.pem --mode live                              # go live
+$D HOST -i ~/.ssh/dublin.pem                                          # later updates: same mode
+```
+
+Each run:
+
+- ships the committed HEAD as a git bundle, with dependencies pinned from `uv.lock`
+- creates the `sxl` user and installs `git` and `uv` the first time
+- checks that the `coincurve` signing backend is installed
+- installs `/etc/sx-live.env` from `--env-file`, if given
+- checks that the variables the mode needs are set (names only, never values)
+- checks the Polymarket geoblock from the host (live refuses if blocked)
+- restarts `sx-live` and prints the panel's health
+
+`--smoke` stops the service first, which cancels its orders. If any smoke line fails, the
+service stays stopped.
+
+Use `-u root` on a root-login host. Otherwise the ssh user needs passwordless sudo. The
+manual steps follow.
+
 ## 1. Host
 
 Ubuntu 24.04 or AL2023, 2 vCPU, 4 GB of RAM, a 20 GB disk. Allow inbound SSH only. The
