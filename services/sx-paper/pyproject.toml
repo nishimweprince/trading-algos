@@ -19,6 +19,7 @@ dependencies = [
 sxp-probe-history = "sx_paper.probe.history:main"
 sxp-probe-live = "sx_paper.probe.live:main"
 sxp-probe-report = "sx_paper.probe.report:main"
+sxp-pregame = "sx_paper.probe.pregame:main"
 sxp-venues = "sx_paper.venues.recorder:main"
 sxp-books = "sx_paper.books.recorder:main"
 

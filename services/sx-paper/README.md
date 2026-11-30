@@ -85,6 +85,7 @@ systemd-run --wait --pipe -q -p MemoryMax=1500M -p Nice=19 -p AllowedCPUs=1 -p U
 |---|---|---|---|
 | `sx-paper-probe` | M0 recorder + status page **127.0.0.1:8096** | CPU 1, Nice 10, CPUQuota 90%, 2G | `/opt/sx-paper/data/probe/live-*` |
 | `sx-paper-venues` | Cross-venue feeds + API 127.0.0.1:8099 (`--scan-s 2 --game-scan-s 5`) | CPU 1, Nice 19, CPUQuota 60%, 1.5G | `/opt/sx-paper/data/venues/live-*` |
+| `sx-paper-pregame` | Strategy C (PLAN §2.6): pregame maker, unhedged, CLV vs Polymarket's closing mid. Reads window 7's probe files read-only; own venv `/opt/sx-paper/venv-pregame` so the probe's install is never touched. Status **127.0.0.1:8092**; unit in `deploy/` | CPU 1, Nice 19, CPUQuota 30%, 600M | none (rebuilds from the probe run on start) |
 | `sx-paper-books` | SX order books (`orderbook_v3_event:*`, read-only key) + status **127.0.0.1:8094**; unit file in `deploy/` | CPU 1, Nice 15, CPUQuota 50%, 800M | `/opt/sx-paper/data/books/live-*` (~1.8 GB/day; pauses below 8 GB free) |
 
 The pages are on loopback only (the host firewall is off):

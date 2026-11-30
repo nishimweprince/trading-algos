@@ -211,6 +211,50 @@ excluded: 202 quote-up fills, 59 events, mean +1.27¢ (median +1.03¢), t 4.42, 
 2.61, and share-weighted mean +1.61¢. In-play gave 189 fills at +1.33¢. No mapped league plays
 04:20–14:20 UTC, so the window held about 13 h of games.
 
+### 2.6 Strategy C: pregame maker, unhedged (PRE-REGISTERED 2026-11-30, owner's request)
+
+**Why.** Window 7's first 3.3 h held only pregame European soccer: 0 of 561 fills were
+quote-up for B. SX takers paid about the Polymarket ask (t − ask median −0.14¢), and the
+Polymarket taker fee (~1.1¢) made every hedge lose. Yet the 30 s markout was −0.3¢: the SX
+price sat a little above Polymarket's mid, and the price did not move toward the taker. In
+pregame the maker's spread is real but smaller than the hedge fee. C keeps the spread and
+skips the hedge.
+
+**Rule** (`sxp-pregame`, `probe/pregame.py`). For every pregame SX taker fill on a mapped
+market (an SX maker sold outcome X at t; fill time = `betTime`, pregame delay 0):
+- fair = Polymarket mid of X at T − 250 ms (book ≤ 600 s old, as in the probe)
+- **quote up** only if Polymarket has both sides, spread ≤ 2¢, and 0.5¢ ≤ t − fair ≤ 5¢.
+  A gap over 5¢ means the fair value is not trusted (the name-match bug looks like this),
+  so there is no quote.
+- **outcome = CLV** = t − Polymarket mid of X at game time (spread ≤ 5¢ there, else the fill
+  is unscored). No hedge: the maker holds to settlement, and CLV is its expected P&L if the
+  closing mid is fair. Profit = CLV × shares × 25% capture; capital = (1 − t) × shares × 25%.
+- SX maker fee 0 (as in §2.3a).
+
+**Gate** (same six conditions as B): over quote-up fills with `betTime` from
+**2026-11-30 17:30:00Z** (after deploy; no earlier fill counts) to **2026-12-07 13:22:33Z**
+(window 7's end): at least 300 fills, at least 50 events, mean CLV ≥ +0.50¢/sh, t ≥ 2,
+event-clustered t ≥ 2, share-weighted mean > 0.
+
+**Continuity.** C reads window 7's files (`live-20261130T1322Z`) and never writes to them;
+the probe is not restarted, so B's window 7 is untouched. C rebuilds its ledger from the
+files on every start, so a restart of `sx-paper-pregame` loses nothing. If the probe itself
+restarts, C's window ends with B's.
+
+**Seen before registration.** The rule was written after the 3.3 h markouts above. A dry
+run up to 17:00Z (2 games kicked off, 38 fills at θ 0.5¢) gave CLV −0.61¢ (t −2.3); none of
+it counts and nothing was changed after it.
+
+**Secondary (not gating):** CLV by class, league and time to kick-off; 60 s markout; θ
+0 / 1 / 2¢ and "no rule" over every fill since 13:22Z (exploratory); open capital at risk.
+
+**Known biases.** Polymarket's closing mid is taken as fair; settlement P&L (variance of
+holding) is not measured. Capture is assumed as for B. An unhedged maker carries
+one-sided exposure per game: the page shows capital at risk and the largest event.
+
+**On PASS:** pre-register settlement-P&L tracking and inventory limits before any paper
+trading on the SX book. **On FAIL:** drop C.
+
 ## 3. Layout
 
 ```
