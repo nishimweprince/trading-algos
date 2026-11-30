@@ -215,6 +215,21 @@ cmb-kalshi runs `CMB_LAYERS=L1,L2,L3a` with `CMB_KALSHI_FAIR_PRICE=coherent`.
   has no tie states; NHL, periods and props are left out; winner-only games
   are skipped (L1 has them). 126 blocks on the 11-30 catalog (82 soccer, 44
   US; NFL/NBA hit the 48-member cap).
+- **Two false L3a relations found and fixed (11-30), both hidden until the
+  fair-price world was dropped:** (1) ladders keyed by event only, so a spread
+  event's two teams formed one ladder; now keyed by the sub-title with numbers
+  blanked. (2) `strike_type` is not reliable: "exactly N" buckets come as
+  `less` with floor = cap, and 13 `less` markets read "above". A Kalshi ladder
+  member now needs rule text that agrees (no bucket words, the direction word,
+  not the opposite). That admits 42.6k of 49k greater/less markets.
+- **Historical check** (`cmb_histcheck`, `tools/histcheck/fetch_kalshi_settled.py`):
+  rebuilds blocks from settled Kalshi events and checks each outcome is a
+  world. 11-30 (47k events, 916k markets): L2 931 blocks 0 violations; L3a
+  20,549 blocks 0 violations; L1 43 of 17,446 are dead heats (payout split
+  0.5/0.5, sum still 1: fine for the basket closed form, wrong for any LP use
+  of L1 worlds). It cannot catch shapes with no settled sample (the Starship
+  bucket), so read every L3a act by hand for the first days.
+  Run with `systemd-run --pipe -p MemoryMax=1800M` per chunk.
 - Rollback: `/etc/cmb-kalshi.env.bak-20261130` and the `*.prev` binaries.
 
 ## Known limits (2026-11-28)
