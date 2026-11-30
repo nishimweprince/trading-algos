@@ -104,11 +104,12 @@ cp "$D/sx-live.bundle" "$APP/sx-live.bundle"
 if [ ! -d "$APP/repo/.git" ]; then
   git clone -q -b "$BRANCH" "$APP/sx-live.bundle" "$APP/repo"
 else
-  git -C "$APP/repo" fetch -q "$APP/sx-live.bundle" "$BRANCH"
-  git -C "$APP/repo" checkout -q -B "$BRANCH" FETCH_HEAD
-  git -C "$APP/repo" reset -q --hard FETCH_HEAD
+  G=(git -c safe.directory="$APP/repo" -C "$APP/repo")  # the repo is owned by sxl
+  "${G[@]}" fetch -q "$APP/sx-live.bundle" "$BRANCH"
+  "${G[@]}" checkout -q -B "$BRANCH" FETCH_HEAD
+  "${G[@]}" reset -q --hard FETCH_HEAD
 fi
-[ "$(git -C "$APP/repo" rev-parse --short HEAD)" = "$COMMIT" ] || { echo "checkout mismatch" >&2; exit 1; }
+[ "$(git -c safe.directory="$APP/repo" -C "$APP/repo" rev-parse --short HEAD)" = "$COMMIT" ] || { echo "checkout mismatch" >&2; exit 1; }
 
 # --- venv with uv.lock's versions, then the package itself
 [ -x "$APP/venv/bin/python" ] || "$UV" venv -q --python 3.12 "$APP/venv"
