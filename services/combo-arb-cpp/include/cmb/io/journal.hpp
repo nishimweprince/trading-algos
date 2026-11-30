@@ -54,6 +54,7 @@ class Journal final {
   bool roll(std::int64_t t_ns);
   std::FILE* file_ = nullptr;
   std::string dir_, prefix_;
+  std::string held_;  // untimed records waiting for the first day file
   std::int64_t day_ = -1;
   std::int64_t last_sync_mono_ = 0;
   std::uint64_t written_ = 0;

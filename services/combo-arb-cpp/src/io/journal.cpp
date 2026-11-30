@@ -62,6 +62,9 @@ Record& Record::tags(std::string_view layer, std::string_view mode, std::string_
 }
 
 Journal::~Journal() {
+  // Untimed records and no event ever came: today's file.
+  if (!held_.empty() && !file_)
+    roll(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
   if (file_) {
     flush(true);
     std::fclose(file_);
@@ -99,18 +102,29 @@ bool Journal::roll(std::int64_t t_ns) {
   std::strftime(name, sizeof name, "%Y%m%d", &tm);
   file_ = std::fopen((dir_ + "/" + prefix_ + "-" + name + ".jsonl").c_str(), "a");
   day_ = day;
+  if (file_ && !held_.empty()) {
+    std::fwrite(held_.data(), 1, held_.size(), file_);
+    held_.clear();
+  }
   return file_ != nullptr;
 }
 
 void Journal::write(const Record& record, std::int64_t t_ns) {
-  // Records without a time (a build's catalog_block lines come before the first event: t 0) go to
-  // the file already open, else today's; they used to open cmb-<venues>-19700101.jsonl. The
-  // record itself keeps t 0, so replays stay byte-identical.
-  if (t_ns <= 0)
-    t_ns = file_ ? day_ * 86400 * kNsPerSec
-                 : std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-  if (!roll(t_ns)) return;
   const std::string line = record.done();
+  // Records without a time (a build's catalog_block lines come before the first event: t 0) go to
+  // the file already open. Before any file is open they wait, then lead the first day's file, so
+  // the order matches a single-file replay journal. They used to open cmb-<venues>-19700101.jsonl.
+  // The record itself keeps t 0.
+  if (t_ns <= 0) {
+    if (!dir_.empty() && !file_) {
+      held_ += line;
+      held_ += '\n';
+      ++written_;
+      return;
+    }
+    t_ns = day_ * 86400 * kNsPerSec;
+  }
+  if (!roll(t_ns)) return;
   std::fwrite(line.data(), 1, line.size(), file_);
   std::fputc('\n', file_);
   ++written_;
