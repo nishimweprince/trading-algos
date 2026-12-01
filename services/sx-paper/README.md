@@ -116,6 +116,10 @@ The panel is at http://127.0.0.1:8093/. Kill and Arm need `SX_LIVE_UI_TOKEN`. Th
 host setup and go-live steps are in [deploy/DUBLIN.md](deploy/DUBLIN.md). Shadow runs without
 `SX_API_KEY` too, but then it skips the SX books, so quotes ignore SX's best price.
 
+The Polymarket hedge leg uses Polymarket's unified SDK, `polymarket-client` (V2: pUSD
+collateral, wallet type derived from `PM_FUNDER`). `py-clob-client` orders are refused since
+the V2 migration ("invalid order version").
+
 ## Tests
 
 ```bash

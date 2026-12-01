@@ -497,3 +497,177 @@ def test_geoblock_allow_list():
     assert not geoblock_ok({"blocked": True, "country": "US"})
     assert not geoblock_ok({"blocked": True, "country": "FR"})
     assert not geoblock_ok({"blocked": True})
+
+
+# --- Polymarket hedge leg on polymarket-client (fake SDK client, no network) ---
+
+
+class _FakePm:
+    """Stands in for polymarket.AsyncSecureClient."""
+
+    wallet = "0xabc"
+    wallet_type = "DEPOSIT_WALLET"
+
+    def __init__(self, resp=None, order=None, exc=None, balance=15_000_000, allowances=None):
+        self.resp, self.order, self.exc = resp, order, exc
+        self.bal = balance
+        self.allow = {"0xex": 1} if allowances is None else allowances
+        self.events: list = []
+        self.signed: list = []
+
+    async def create_market_order(self, **kw):
+        self.events.append("sign")
+        self.signed.append(kw)
+        return ("signed", kw)
+
+    async def post_order(self, signed):
+        self.events.append("post")
+        if self.exc:
+            raise self.exc
+        return self.resp
+
+    async def get_order(self, *, order_id):
+        return self.order
+
+    async def get_balance_allowance(self, *, asset_type):
+        from types import SimpleNamespace
+
+        if self.bal is None:
+            raise RuntimeError("down")
+        return SimpleNamespace(balance=self.bal, allowances=self.allow)
+
+
+def _pmt(fake, sig_type=None):
+    from sx_paper.live.pm_trade import PmTrader
+
+    t = PmTrader("0x" + "1" * 64, "0xabc", sig_type=sig_type, client=fake)
+    t.wallet_type = fake.wallet_type
+    t.ticks["tok"] = 0.01
+    return t
+
+
+def _accepted(status="matched", making="4.80", taking="10"):
+    from decimal import Decimal
+
+    from polymarket.models.clob.order_response import AcceptedOrder
+
+    return AcceptedOrder(
+        order_id="0xo1",
+        status=status,
+        making_amount=Decimal(making),
+        taking_amount=Decimal(taking),
+        trade_ids=(),
+        transactions_hashes=(),
+    )
+
+
+def _rejected(code, msg="x"):
+    from polymarket.models.clob.order_response import RejectedOrder
+
+    return RejectedOrder(code=code, message=msg)
+
+
+def test_pm_hedge_matched_fills_and_on_sent_between_sign_and_post():
+    fake = _FakePm(resp=_accepted())
+    t = _pmt(fake)
+    f = asyncio.run(t.buy("tok", 10, 0.537, on_sent=lambda: fake.events.append("sent")))
+    assert fake.events == ["sign", "sent", "post"]
+    assert f.status == "matched" and f.shares == 10 and abs(f.avg_price - 0.48) < 1e-9
+    kw = fake.signed[0]
+    # limit floored to the 0.01 tick; spend = 10 x 0.53 floored to the cent; FAK BUY
+    assert str(kw["max_price"]) == "0.53" and str(kw["amount"]) == "5.30"
+    assert kw["side"] == "BUY" and kw["order_type"] == "FAK" and kw["token_id"] == "tok"
+    assert t.stats == {"orders": 1, "errors": 0, "delayed": 0} and len(t.lat) == 1
+
+
+def test_pm_hedge_fak_zero_fill_is_nomatch_not_error():
+    t = _pmt(_FakePm(resp=_rejected("fak_not_filled")))
+    f = asyncio.run(t.buy("tok", 10, 0.5))
+    assert f.status == "nomatch" and f.shares == 0 and f.error is None
+    assert t.stats["errors"] == 0
+
+
+def test_pm_hedge_rejected_and_exception_count_as_errors():
+    from polymarket.errors import PolymarketError
+
+    t = _pmt(_FakePm(resp=_rejected("not_enough_balance", "not enough balance / allowance")))
+    f = asyncio.run(t.buy("tok", 10, 0.5))
+    assert f.status == "not_enough_balance" and f.error and t.stats["errors"] == 1
+    t2 = _pmt(_FakePm(exc=PolymarketError("tick size mismatch")))
+    f2 = asyncio.run(t2.buy("tok", 10, 0.5))
+    assert f2.status == "error" and t2.stats["errors"] == 1
+    assert "tok" not in t2.ticks  # a tick error drops the cached tick
+
+
+def test_pm_hedge_delayed_polls_get_order():
+    from types import SimpleNamespace
+
+    fake = _FakePm(
+        resp=_accepted("delayed", "0", "0"),
+        order=SimpleNamespace(size_matched="7.5", status="MATCHED"),
+    )
+    t = _pmt(fake)
+    f = asyncio.run(t.buy("tok", 10, 0.5))
+    assert f.shares == 7.5 and f.avg_price == 0.5 and t.stats["delayed"] == 1
+
+
+def test_pm_hedge_skips_unpriceable_sizes():
+    fake = _FakePm(resp=_accepted())
+    t = _pmt(fake)
+    assert asyncio.run(t.buy("tok", 0.001, 0.5)).status == "skip"
+    assert asyncio.run(t.buy("tok", 10, 0.004)).status == "skip"  # below one tick
+    assert fake.signed == []
+    asyncio.run(t.buy("tok", 10, 0.999))
+    assert str(fake.signed[0]["max_price"]) == "0.99"  # capped at 1 - tick
+
+
+def test_pm_balance_check_and_sig_type_warning(monkeypatch):
+    from sx_paper.live import pm_trade
+
+    t = _pmt(_FakePm(allowances={"0xa": 0, "0xb": 5}), sig_type=1)
+    assert asyncio.run(t.balance()) == 15.0
+    assert asyncio.run(_pmt(_FakePm(balance=None)).balance()) is None
+
+    class _G:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(json=lambda: {"blocked": True, "country": "IE"})
+
+    monkeypatch.setattr(pm_trade.httpx, "AsyncClient", lambda **kw: _G())
+    chk = asyncio.run(t.check())
+    assert chk["balance_pusd"] == 15.0 and chk["allowances_ok"]
+    assert chk["allowances_missing"] == ["0xa"]
+    assert "DEPOSIT_WALLET" in chk["warning"]  # PM_SIG_TYPE=1 but the wallet is type 3
+    t0 = _pmt(_FakePm(allowances={"0xa": 0}))
+    assert not asyncio.run(t0.check())["allowances_ok"] and "warning" not in asyncio.run(t0.check())
+
+
+def test_pm_warm_signs_without_posting_and_swallows_errors():
+    fake = _FakePm(resp=_accepted())
+    t = _pmt(fake)
+    asyncio.run(t.warm("tok"))
+    assert fake.events == ["sign"]
+    t2 = _pmt(_FakePm())
+    t2.ticks.clear()  # the fake has no _ctx: the tick read fails, warm must not raise
+    asyncio.run(t2.warm("tok"))
+
+
+def test_pm_from_env(monkeypatch):
+    from sx_paper.live import pm_trade
+
+    monkeypatch.delenv("PM_PRIVATE_KEY", raising=False)
+    assert pm_trade.from_env() is None
+    monkeypatch.setenv("PM_PRIVATE_KEY", "0x" + "2" * 64)
+    monkeypatch.setenv("PM_FUNDER", "0xfund")
+    monkeypatch.delenv("PM_SIG_TYPE", raising=False)
+    t = pm_trade.from_env()
+    assert t.wallet == "0xfund" and t.sig_type_env is None
+    monkeypatch.setenv("PM_SIG_TYPE", "3")
+    assert pm_trade.from_env().sig_type_env == 3

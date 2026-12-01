@@ -8,9 +8,11 @@ SX (needs SX_API_KEY, SX_PRIVATE_KEY):
   3. cancel it by id; it must land in the "cancelled" bucket
   4. heartbeat lapse: arm a 5 s heartbeat, post a second such order, stop refreshing; after
      15 s it must be gone (SX cancelled it), then disarm (timeoutSeconds 0)
-Polymarket (needs PM_PRIVATE_KEY, PM_FUNDER, PM_SIG_TYPE; run from the trading host):
-  5. geoblock, API creds, balance; a FAK BUY of 5 shares at 1¢ (does not fill on a liquid
-     market) proves order signing and auth
+Polymarket (needs PM_PRIVATE_KEY, PM_FUNDER; run from the trading host):
+  5. geoblock, API creds, wallet type, pUSD balance, trading approvals; a FAK BUY of $1 at a
+     max price of 1¢ on an outcome priced 30-70% (it cannot fill) proves signing and auth.
+     --pm-approve first grants missing V2 trading approvals (setup_trading_approvals: a
+     gasless relayer transaction for proxy and deposit wallets; an EOA pays gas).
 """
 
 from __future__ import annotations
@@ -137,16 +139,33 @@ async def pm_part(a) -> None:
         return
     try:
         await pm.start()
-        ok("API creds derived")
-        ok(f"{await pm.check()}")
+        ok(f"API creds derived; wallet {pm.client.wallet} type {pm.wallet_type}")
+        if a.pm_approve:
+            await pm.approve()
+            ok("setup_trading_approvals done")
+        chk = await pm.check()
+        ok(f"{chk}")
     except Exception as e:
         bad(f"{type(e).__name__}: {e}")
         return
+    if chk.get("warning"):
+        print(f"  note {chk['warning']}", flush=True)
+    (ok if chk["balance_pusd"] > 0 else bad)(f"pUSD balance ${chk['balance_pusd']:.2f}")
+    (ok if chk["allowances_ok"] else bad)(
+        "trading approvals"
+        + (f" (zero for {chk['allowances_missing']})" if chk["allowances_missing"] else "")
+        + ("" if chk["allowances_ok"] else ": run sxp-live-smoke --pm-only --pm-approve")
+    )
     async with httpx.AsyncClient(headers=UA, timeout=30) as http:
         r, _ = await pick_row(http)
-    f = await pm.buy(r["token_x"], 5, 0.01)
-    (ok if f.error is None else bad)(
-        f"FAK 5 @ 0.01 on {r['label']}: status={f.status} got={f.shares} err={f.error} {f.ms:.0f} ms"
+    tok = r["token_x"]
+    await pm.warm(tok)
+    t0 = time.perf_counter()
+    await pm._sign(tok, 1.0, 0.5)
+    ok(f"warm sign {(time.perf_counter() - t0) * 1000:.2f} ms (tick {pm.ticks.get(tok)})")
+    f = await pm.buy(tok, 100, 0.01)
+    (ok if f.status == "nomatch" and f.error is None else bad)(
+        f"FAK $1 @ max 0.01 on {r['label']}: status={f.status} got={f.shares} err={f.error} {f.ms:.0f} ms"
     )
 
 
@@ -164,6 +183,9 @@ def main() -> None:
     p.add_argument("--sx-only", action="store_true")
     p.add_argument("--pm-only", action="store_true")
     p.add_argument("--skip-heartbeat", action="store_true")
+    p.add_argument(
+        "--pm-approve", action="store_true", help="grant missing Polymarket trading approvals"
+    )
     asyncio.run(run(p.parse_args()))
 
 

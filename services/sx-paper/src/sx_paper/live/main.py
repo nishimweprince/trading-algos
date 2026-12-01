@@ -8,7 +8,7 @@ Environment (/etc/sx-live.env, root 600):
   SX_PRIVATE_KEY    the account's EOA key (signs orders; must own the deployed proxy)
   PM_PRIVATE_KEY    Polymarket signer key
   PM_FUNDER         Polymarket proxy / funder address (holds the USDC)
-  PM_SIG_TYPE       1 = email/Magic proxy, 2 = browser-wallet proxy, 0 = EOA
+  PM_SIG_TYPE       optional; the wallet type is derived from PM_FUNDER (warned on mismatch)
   SX_LIVE_UI_TOKEN  secret for the panel's Kill / Arm buttons
 
 On start (live): metadata and fees are checked, the Polymarket geoblock is checked, and every
@@ -216,6 +216,8 @@ async def run(a: argparse.Namespace) -> None:
         await pm.start()
         chk = await pm.check()
         print(f"polymarket: {chk}", flush=True)
+        if not chk["allowances_ok"]:
+            raise SystemExit("Polymarket: no trading approvals; run sxp-live-smoke --pm-approve")
         await sx.cancel_all()
         account = AccountStream(sx.address, sx.realtime_token, on_fill, lambda o: None)
         print(f"live as {sx.address}; min order ${sx.min_order}", flush=True)
@@ -261,7 +263,7 @@ async def run(a: argparse.Namespace) -> None:
         await sx_books.start()
 
     async def catalog_loop() -> None:
-        warmed: set[str] = set()
+        warmed: dict[str, float] = {}  # token -> last warm; the SDK cache lasts 10 min
         while True:
             try:
                 if time.time() - catalog.last_ok > a.catalog_s - 1:
@@ -277,11 +279,12 @@ async def run(a: argparse.Namespace) -> None:
                     soon = [
                         r["token_x"]
                         for r in catalog.rows.values()
-                        if r["gameTime"] - time.time() < 3600 and r["token_x"] not in warmed
+                        if r["gameTime"] - time.time() < 3600
+                        and time.time() - warmed.get(r["token_x"], 0.0) > 300
                     ]
                     for tok in soon[:40]:
                         await pm.warm(tok)
-                        warmed.add(tok)
+                        warmed[tok] = time.time()
             except Exception as e:
                 engine.log("error", f"catalog: {type(e).__name__}: {e}")
             await asyncio.sleep(5)

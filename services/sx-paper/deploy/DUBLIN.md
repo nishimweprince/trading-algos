@@ -71,8 +71,7 @@ repeat the `uv pip install`, and restart the unit.
 SX_API_KEY=...              # SX key of the trading account (sx.bet, account page, API)
 SX_PRIVATE_KEY=0x...        # the account's EOA key; it signs orders and owns the deployed proxy
 PM_PRIVATE_KEY=0x...        # Polymarket signer
-PM_FUNDER=0x...             # Polymarket proxy/funder address that holds the USDC
-PM_SIG_TYPE=1               # 1 email/Magic proxy, 2 browser-wallet proxy, 0 plain EOA
+PM_FUNDER=0x...             # the wallet address on your Polymarket profile (holds the pUSD)
 SX_LIVE_UI_TOKEN=...        # long random string; the panel's Kill and Arm buttons ask for it
 SXL_MODE=shadow             # shadow first; change it to live to trade
 ```
@@ -80,6 +79,10 @@ SXL_MODE=shadow             # shadow first; change it to live to trade
 ```bash
 chmod 600 /etc/sx-live.env
 ```
+
+The wallet type (EOA, proxy, Safe or Deposit Wallet) is derived from `PM_FUNDER` by
+`polymarket-client`, so `PM_SIG_TYPE` is no longer needed. If it is set and disagrees, the
+start-up check prints a warning and the derived type wins.
 
 These keys move money. Never commit them or paste them into a chat.
 
@@ -96,8 +99,14 @@ Every line must say `OK`:
 - **SX order:** a $5 postOnly order at 5% is posted, its orderId equals our EIP-712 digest, and
   it appears in REST and on the stream. Cancelling it by id lands it in `cancelled`.
 - **SX heartbeat:** when the heartbeat lapses, SX cancels the second order.
-- **Polymarket:** the host is not geoblocked, API creds are derived, the balance reads, and
-  a FAK buy of 5 shares at 1¢ is accepted (it does not fill).
+- **Polymarket:** the host is not geoblocked (Ireland's website-only flag is accepted), API
+  creds are derived, the wallet type is shown, the pUSD balance is above 0, trading
+  approvals are in place, and a FAK buy of $1 at a max price of 1¢ on an outcome priced
+  30–70% is answered "no match" (it cannot fill). The line before it shows the hedge's sign
+  time with a warm market cache.
+- If approvals are missing, run `sxp-live-smoke --pm-only --pm-approve` once. It calls
+  `setup_trading_approvals()`: a gasless relayer transaction for proxy and deposit wallets
+  (an EOA pays gas in POL). Live refuses to start with no approvals at all.
 
 If `orderId == digest` is False but the order was accepted, signing still works (SX verified
 the signature). Note it and continue. If the post fails with a signature error, stop.
@@ -161,7 +170,9 @@ source of income.
 ## 7. Funding
 
 - **SX:** USDC on SX Rollup (chain 4162), in the proxy wallet.
-- **Polymarket:** USDC.e on Polygon, in the funder/proxy wallet.
+- **Polymarket:** pUSD (Polymarket V2 collateral, 1:1 with USDC) on Polygon, in the
+  `PM_FUNDER` wallet. Deposits through the website arrive as pUSD; raw USDC.e sent to the
+  wallet must be wrapped first, which the bot never does by itself.
 
 B needs both sides: a filled $10 SX order needs up to about $10 of Polymarket hedge. Keep at
 least $40 on each venue. Capital stays locked until the games settle, so with $100 the

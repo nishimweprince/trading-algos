@@ -1,13 +1,21 @@
-"""Polymarket (international CLOB) hedge leg: FAK buys through py-clob-client.
+"""Polymarket (international CLOB) hedge leg: FAK buys through `polymarket-client`.
+
+Polymarket V2 (late 2026) moved collateral to pUSD, changed the signed order format and added
+the Deposit Wallet type; py-clob-client orders are refused ("invalid order version"). The
+unified SDK (`polymarket-client`, import `polymarket`) signs for whichever exchange a market
+lives on and derives the wallet type (EOA, POLY_PROXY, GNOSIS_SAFE, DEPOSIT_WALLET) from the
+`wallet` address, so `PM_SIG_TYPE` is no longer needed.
 
 Orders are geoblocked from the US and France, so this runs on the Dublin host; `check()`
-asks polymarket.com/api/geoblock before anything is armed. py-clob-client is synchronous
-(requests), so calls run in a worker thread.
+asks polymarket.com/api/geoblock before anything is armed.
 
-A hedge is a FAK (fill-and-kill) BUY of outcome X at a limit price: it takes what rests at
-or below the limit and cancels the rest. Sports markets can hold orders (secondsDelay, 1 s
-on soccer): such an order answers status "delayed", and its matched size is read back with
-get_order.
+A hedge is the SDK's FAK market BUY with `max_price`: spend `shares * limit` pUSD (2 dp, the
+exchange's FAK precision), never paying above `limit`; what does not match is cancelled. At a
+better ask it buys a few more shares than asked (at most about one tick's worth). Sports
+markets can hold orders (secondsDelay, 1 s on soccer): such an order answers status
+"delayed", and its matched size is read back with get_order. Tick size, neg-risk and fees are
+cached by the SDK for 10 min per market; `warm()` fills that cache so a hedge's only network
+call is its POST.
 """
 
 from __future__ import annotations
@@ -17,18 +25,17 @@ import math
 import os
 import time
 from dataclasses import dataclass
-from typing import Protocol
+from decimal import Decimal
+from typing import Any, Protocol
 
 import httpx
 
-from ..poly import CLOB
-
-POLYGON = 137
 GEOBLOCK_URL = "https://polymarket.com/api/geoblock"
 # The geoblock endpoint answers blocked=true for these too, but Polymarket's docs
 # (docs.polymarket.com/developers/CLOB/geoblock) list them as close-only on the frontend
 # only: API orders are accepted. Malta is sports-only, which is all this trades.
 API_OK_COUNTRIES = frozenset({"IE", "JP", "KR", "MT", "NL"})
+SIG_TYPES = {"EOA": 0, "POLY_PROXY": 1, "GNOSIS_SAFE": 2, "DEPOSIT_WALLET": 3}
 
 
 def geoblock_ok(g: dict) -> bool:
@@ -56,151 +63,181 @@ def tick_floor(p: float, tick: float) -> float:
     return round(math.floor(p / tick + 1e-9) * tick, 6)
 
 
+def hedge_amount(shares: float, limit: float) -> float:
+    """pUSD to spend for `shares` at `limit`, floored to the cent (FAK BUY precision)."""
+    return math.floor(shares * limit * 100 + 1e-9) / 100
+
+
 class PmTrader:
     def __init__(
-        self, private_key: str, funder: str | None, sig_type: int, min_shares: float = 5.0
+        self,
+        private_key: str,
+        wallet: str | None,
+        min_shares: float = 5.0,
+        sig_type: int | None = None,
+        client: Any = None,
     ) -> None:
-        from py_clob_client.client import ClobClient
-
-        self.client = ClobClient(
-            CLOB, chain_id=POLYGON, key=private_key, signature_type=sig_type, funder=funder
-        )
-        self.sig_type = sig_type
+        self._pk = private_key
+        self.wallet = wallet
         self.min_shares = min_shares
+        self.sig_type_env = sig_type  # PM_SIG_TYPE, only compared with the derived type
+        self.client = client  # polymarket.AsyncSecureClient (or a test fake)
+        self.wallet_type: str | None = None
         self.ready = False
         self.stats = {"orders": 0, "errors": 0, "delayed": 0}
         self.lat: list[float] = []
-        # token -> (tick size str, neg_risk, fee bps). Orders are built from this cache so a
-        # hedge makes no network call before its POST (client.create_order re-fetches the
-        # tick size every 5 min).
-        self.meta: dict[str, tuple[str, bool, int]] = {}
-
-    def _init_creds(self) -> None:
-        creds = self.client.create_or_derive_api_creds()
-        self.client.set_api_creds(creds)
-        self.ready = True
+        self.sign_ms: list[float] = []
+        self.ticks: dict[str, float] = {}  # token -> tick size; max_price must sit on the grid
 
     async def start(self) -> None:
-        await asyncio.to_thread(self._init_creds)
+        if self.client is None:
+            from polymarket import AsyncSecureClient
+
+            self.client = await AsyncSecureClient.create(
+                private_key=self._pk, wallet=self.wallet or None
+            )
+        self.wallet_type = str(self.client.wallet_type)
+        self.ready = True
+
+    def sig_type_warning(self) -> str | None:
+        want = SIG_TYPES.get(self.wallet_type or "")
+        if self.sig_type_env is None or want is None or want == self.sig_type_env:
+            return None
+        return (
+            f"PM_SIG_TYPE={self.sig_type_env} but the wallet is {self.wallet_type} "
+            f"(type {want}); the SDK uses {want}"
+        )
 
     async def check(self) -> dict:
-        """Geoblock + balance. Raises if orders would be refused from this host."""
+        """Geoblock, wallet, pUSD balance and allowances. Raises if orders would be refused."""
         async with httpx.AsyncClient(timeout=10) as h:
             g = (await h.get(GEOBLOCK_URL)).json()
         if not geoblock_ok(g):
             raise RuntimeError(f"Polymarket geoblocked from this host: {g.get('country')}")
-        return {"geoblock": g, "balance_usdc": await self.balance()}
+        out: dict[str, Any] = {
+            "geoblock": g,
+            "wallet": str(self.client.wallet),
+            "wallet_type": self.wallet_type,
+        }
+        ba = await self.client.get_balance_allowance(asset_type="COLLATERAL")
+        out["balance_pusd"] = int(ba.balance) / 1e6
+        out["allowances_missing"] = sorted(k for k, v in ba.allowances.items() if int(v) <= 0)
+        # Some spenders may not matter for this market type; none approved means unapproved.
+        out["allowances_ok"] = any(int(v) > 0 for v in ba.allowances.values())
+        w = self.sig_type_warning()
+        if w:
+            out["warning"] = w
+        return out
 
     async def balance(self) -> float | None:
-        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams
-
-        def _b():
-            return self.client.get_balance_allowance(
-                BalanceAllowanceParams(
-                    asset_type=AssetType.COLLATERAL, signature_type=self.sig_type
-                )
-            )
-
         try:
-            r = await asyncio.to_thread(_b)
-            return int(r.get("balance", 0)) / 1e6
+            ba = await self.client.get_balance_allowance(asset_type="COLLATERAL")
+            return int(ba.balance) / 1e6
         except Exception:
             return None
 
-    def _meta(self, token: str) -> tuple[str, bool, int]:
-        m = self.meta.get(token)
-        if m is None:  # network: only for a token that was never warmed
-            m = (
-                str(self.client.get_tick_size(token)),
-                bool(self.client.get_neg_risk(token)),
-                int(self.client.get_fee_rate_bps(token) or 0),
-            )
-            self.meta[token] = m
-        return m
+    async def approve(self) -> None:
+        """Grant the missing V2 trading approvals (gasless relayer for proxy/deposit wallets;
+        an EOA pays gas). Already-granted ones are skipped. Never called by the trader."""
+        await self.client.setup_trading_approvals()
+
+    async def _sign(self, token: str, amount: float, limit: float):
+        t0 = time.perf_counter()
+        signed = await self.client.create_market_order(
+            token_id=token,
+            side="BUY",
+            amount=Decimal(f"{amount:.2f}"),
+            max_price=Decimal(str(limit)),
+            order_type="FAK",
+        )
+        self.sign_ms = (self.sign_ms + [(time.perf_counter() - t0) * 1000])[-500:]
+        return signed
+
+    async def _tick(self, token: str) -> float:
+        t = self.ticks.get(token)
+        if t is None:  # network once per token; the SDK caches the market for 10 min
+            ctx = self.client._ctx  # pinned polymarket-client 0.20.x internals
+            info = await ctx.order_metadata.resolve_market(ctx, token_id=token)
+            t = self.ticks[token] = float(info.tick_size)
+        return t
 
     async def warm(self, token: str) -> None:
-        """Cache tick size, neg-risk flag and fee rate so a hedge never waits on them."""
+        """Read the tick and sign (never post) a throwaway order, which fills the SDK's
+        market cache for `token`, so a hedge's only network call is its POST."""
         try:
-            await asyncio.to_thread(self._meta, token)
+            await self._tick(token)
+            await self._sign(token, 1.0, 0.5)
         except Exception:
             pass
 
-    def _buy(self, token: str, shares: float, limit: float, on_sent=None) -> HedgeFill:
-        from py_clob_client.clob_types import CreateOrderOptions, OrderArgs, OrderType
+    async def buy(self, token: str, shares: float, limit: float, on_sent=None) -> HedgeFill:
+        f = await self._buy(token, shares, limit, on_sent)
+        self.lat = (self.lat + [f.ms])[-500:]
+        return f
+
+    async def _buy(self, token: str, shares: float, limit: float, on_sent=None) -> HedgeFill:
+        from polymarket.errors import PolymarketError
 
         t0 = time.perf_counter()
-        tick, neg_risk, fee = self._meta(token)
-        px = tick_floor(limit, float(tick))
-        size = math.floor(shares * 100) / 100
-        if px <= 0 or size <= 0:
-            return HedgeFill(0.0, None, status="skip", error="size/price")
+
+        def ms() -> float:
+            return (time.perf_counter() - t0) * 1000
+
         try:
-            order = self.client.builder.create_order(
-                OrderArgs(token_id=token, price=px, size=size, side="BUY", fee_rate_bps=fee),
-                CreateOrderOptions(tick_size=tick, neg_risk=neg_risk),
-            )
+            tick = await self._tick(token)
+        except Exception as e:
+            self.stats["errors"] += 1
+            return HedgeFill(0.0, None, status="error", error=f"tick: {e}"[:300], ms=ms())
+        px = min(tick_floor(limit, tick), round(1 - tick, 6))
+        amount = hedge_amount(shares, px)
+        if px < tick or amount <= 0:
+            return HedgeFill(0.0, None, status="skip", error="size/price")
+
+        try:
+            signed = await self._sign(token, amount, px)
             if on_sent:
                 on_sent()
-            r = self.client.post_order(order, OrderType.FAK)
-        except Exception as e:  # "no orders found to match" is a plain zero fill
-            msg = str(e)
-            zero = "no orders found" in msg.lower() or "no match" in msg.lower()
-            if not zero:
-                self.stats["errors"] += 1
-                if "tick" in msg.lower() or "fee" in msg.lower():
-                    self.meta.pop(token, None)  # stale market params: re-read next time
+            r = await self.client.post_order(signed)
+        except PolymarketError as e:
+            self.stats["errors"] += 1
+            if "tick" in str(e).lower():
+                self.ticks.pop(token, None)  # tick changed: re-read next time
             return HedgeFill(
-                0.0,
-                None,
-                status="nomatch" if zero else "error",
-                error=None if zero else msg[:300],
-                ms=(time.perf_counter() - t0) * 1000,
+                0.0, None, status="error", error=f"{type(e).__name__}: {e}"[:300], ms=ms()
+            )
+        except Exception as e:  # never let a hedge raise into the engine
+            self.stats["errors"] += 1
+            return HedgeFill(
+                0.0, None, status="error", error=f"{type(e).__name__}: {e}"[:300], ms=ms()
             )
         self.stats["orders"] += 1
-        oid = r.get("orderID") or r.get("orderId")
-        status = str(r.get("status", "")).lower()
-        if not r.get("success", True) and r.get("errorMsg"):
-            return HedgeFill(
-                0.0, None, oid, status, r.get("errorMsg"), (time.perf_counter() - t0) * 1000
-            )
-        shares_got, cost = _amounts(r)
-        if status == "delayed" or (shares_got is None and oid):
-            self.stats["delayed"] += status == "delayed"
-            shares_got, cost = self._wait(oid, px)
-        avg = cost / shares_got if shares_got and cost else (px if shares_got else None)
-        return HedgeFill(
-            shares_got or 0.0, avg, oid, status, None, (time.perf_counter() - t0) * 1000
-        )
+        if not r.ok:
+            if r.code == "fak_not_filled":  # a plain zero fill
+                return HedgeFill(0.0, None, status="nomatch", ms=ms())
+            self.stats["errors"] += 1
+            return HedgeFill(0.0, None, status=r.code, error=r.message[:300], ms=ms())
+        oid = str(r.order_id)
+        got, cost = float(r.taking_amount), float(r.making_amount)
+        if r.status == "delayed" or got <= 0:
+            self.stats["delayed"] += r.status == "delayed"
+            got = await self._wait(oid)
+            cost = got * px  # avg unknown: the limit is an upper bound
+        avg = cost / got if got > 0 else None
+        return HedgeFill(got, avg, oid, r.status, None, ms())
 
-    def _wait(self, oid: str, px: float, max_s: float = 4.0) -> tuple[float, float]:
+    async def _wait(self, oid: str, max_s: float = 4.0) -> float:
         t_end = time.time() + max_s
         got = 0.0
         while time.time() < t_end:
             try:
-                o = self.client.get_order(oid)
-                got = float(o.get("size_matched") or 0)
-                if str(o.get("status", "")).upper() not in ("DELAYED", "LIVE", ""):
+                o = await self.client.get_order(order_id=oid)
+                got = float(o.size_matched or 0)
+                if str(o.status).upper() not in ("DELAYED", "LIVE", ""):
                     break
             except Exception:
                 pass
-            time.sleep(0.25)
-        return got, got * px  # avg unknown: the limit is an upper bound
-
-    async def buy(self, token: str, shares: float, limit: float, on_sent=None) -> HedgeFill:
-        f = await asyncio.to_thread(self._buy, token, shares, limit, on_sent)
-        self.lat = (self.lat + [f.ms])[-500:]
-        return f
-
-
-def _amounts(r: dict) -> tuple[float | None, float | None]:
-    """BUY response: makingAmount = USDC paid, takingAmount = shares received."""
-    try:
-        mk, tk = r.get("makingAmount"), r.get("takingAmount")
-        if mk in (None, "") or tk in (None, ""):
-            return None, None
-        return float(tk), float(mk)
-    except (TypeError, ValueError):
-        return None, None
+            await asyncio.sleep(0.25)
+        return got
 
 
 class SimPm:
@@ -231,9 +268,10 @@ def from_env() -> PmTrader | None:
     pk = os.environ.get("PM_PRIVATE_KEY")
     if not pk:
         return None
+    st = os.environ.get("PM_SIG_TYPE")
     return PmTrader(
         pk,
         os.environ.get("PM_FUNDER") or None,
-        int(os.environ.get("PM_SIG_TYPE", "1")),
         float(os.environ.get("PM_MIN_SHARES", "5")),
+        int(st) if st not in (None, "") else None,
     )

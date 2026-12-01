@@ -120,6 +120,8 @@ VIRTUAL_ENV="$APP/venv" "$UV" pip install -q -r "$D/requirements.txt"
 VIRTUAL_ENV="$APP/venv" "$UV" pip install -q --no-deps --reinstall-package sx-paper "$APP/repo/services/sx-paper"
 "$APP/venv/bin/python" -c "import eth_keys; b=type(eth_keys.KeyAPI().backend).__name__; assert 'CoinCurve' in b, b" \
   || { echo "coincurve backend missing: signing would be ~15x slower" >&2; exit 1; }
+"$APP/venv/bin/python" -c "import polymarket.version as v; print('    polymarket-client', v.__version__)" \
+  || { echo "polymarket-client missing: the Polymarket hedge leg cannot sign" >&2; exit 1; }
 echo "$COMMIT $(date -u +%FT%TZ)" > "$APP/BUILD"
 chown -R sxl:sxl "$APP"
 
@@ -135,13 +137,13 @@ if [ -n "$MODE" ]; then
   else echo "SXL_MODE=$MODE" >> /etc/sx-live.env; fi
 fi
 if [ -n "$PRESET" ]; then
-  if grep -q '^SXL_ARGS=' /etc/sx-live.env; then sed -i "s/^SXL_ARGS=.*/SXL_ARGS=--preset $PRESET/" /etc/sx-live.env
-  else echo "SXL_ARGS=--preset $PRESET" >> /etc/sx-live.env; fi
+  if grep -q '^SXL_ARGS=' /etc/sx-live.env; then sed -i "s/^SXL_ARGS=.*/SXL_ARGS=\"--preset $PRESET\"/" /etc/sx-live.env
+  else echo "SXL_ARGS=\"--preset $PRESET\"" >> /etc/sx-live.env; fi
 fi
 CUR_MODE="$(sed -n 's/^SXL_MODE=//p' /etc/sx-live.env | tail -1)"
 [ "$CUR_MODE" = shadow ] || [ "$CUR_MODE" = live ] || { echo "SXL_MODE must be shadow or live (got '$CUR_MODE')" >&2; exit 1; }
 need=""  # shadow runs without keys (without SX_API_KEY it skips the SX books)
-[ "$CUR_MODE" = live ] && need="SX_API_KEY SX_PRIVATE_KEY PM_PRIVATE_KEY PM_FUNDER PM_SIG_TYPE SX_LIVE_UI_TOKEN"
+[ "$CUR_MODE" = live ] && need="SX_API_KEY SX_PRIVATE_KEY PM_PRIVATE_KEY PM_FUNDER SX_LIVE_UI_TOKEN"
 missing=""
 for v in $need; do grep -q "^$v=." /etc/sx-live.env || missing="$missing $v"; done
 [ -z "$missing" ] || { echo "/etc/sx-live.env lacks:$missing (required for SXL_MODE=$CUR_MODE)" >&2; exit 1; }
