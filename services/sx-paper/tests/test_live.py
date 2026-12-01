@@ -599,6 +599,19 @@ def test_pm_hedge_rejected_and_exception_count_as_errors():
     assert "tok" not in t2.ticks  # a tick error drops the cached tick
 
 
+def test_pm_hedge_zero_fill_raised_as_http_400_is_nomatch():
+    from polymarket.errors import RequestRejectedError
+
+    msg = "no orders found to match with FAK order. FAK orders are partially filled or killed if no match is found."
+    try:
+        exc = RequestRejectedError(msg, status=400)
+    except TypeError:
+        exc = RequestRejectedError(msg)
+    t = _pmt(_FakePm(exc=exc))
+    f = asyncio.run(t.buy("tok", 10, 0.5))
+    assert f.status == "nomatch" and f.error is None and t.stats["errors"] == 0
+
+
 def test_pm_hedge_delayed_polls_get_order():
     from types import SimpleNamespace
 

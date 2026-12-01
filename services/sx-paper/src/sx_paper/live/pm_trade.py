@@ -199,6 +199,9 @@ class PmTrader:
                 on_sent()
             r = await self.client.post_order(signed)
         except PolymarketError as e:
+            if "no orders found to match" in str(e).lower():  # HTTP 400 form of a zero fill
+                self.stats["orders"] += 1
+                return HedgeFill(0.0, None, status="nomatch", ms=ms())
             self.stats["errors"] += 1
             if "tick" in str(e).lower():
                 self.ticks.pop(token, None)  # tick changed: re-read next time
