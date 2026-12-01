@@ -52,6 +52,7 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 COMMIT="$(git rev-parse --short HEAD)"
+COMMIT_FULL="$(git rev-parse HEAD)"
 if ! git diff --quiet || ! git diff --cached --quiet; then
   echo "uncommitted changes: commit first (the host runs exactly $COMMIT)" >&2
   exit 1
@@ -84,7 +85,7 @@ SUDO="sudo"
 if [[ -n "$SUDO" ]]; then
   "${SSH[@]}" "$TARGET" "sudo -n true" || { echo "need passwordless sudo for $USER_ on $HOST (or use -u root)" >&2; exit 1; }
 fi
-"${SSH[@]}" "$TARGET" "$SUDO env BRANCH='$BRANCH' COMMIT='$COMMIT' MODE='$MODE' PRESET='$PRESET' SMOKE='$SMOKE' RESTART='$RESTART' bash -s" <<'REMOTE'
+"${SSH[@]}" "$TARGET" "$SUDO env BRANCH='$BRANCH' COMMIT='$COMMIT' COMMIT_FULL='$COMMIT_FULL' MODE='$MODE' PRESET='$PRESET' SMOKE='$SMOKE' RESTART='$RESTART' bash -s" <<'REMOTE'
 set -euo pipefail
 D=/tmp/sx-live-deploy
 APP=/opt/sx-live
@@ -112,7 +113,8 @@ else
   "${G[@]}" checkout -q -B "$BRANCH" FETCH_HEAD
   "${G[@]}" reset -q --hard FETCH_HEAD
 fi
-[ "$(git -c safe.directory="$APP/repo" -C "$APP/repo" rev-parse --short HEAD)" = "$COMMIT" ] || { echo "checkout mismatch" >&2; exit 1; }
+# full hashes: the host's short hash can be a different length from the laptop's
+[ "$(git -c safe.directory="$APP/repo" -C "$APP/repo" rev-parse HEAD)" = "$COMMIT_FULL" ] || { echo "checkout mismatch" >&2; exit 1; }
 
 # --- venv with uv.lock's versions, then the package itself
 [ -x "$APP/venv/bin/python" ] || "$UV" venv -q --python 3.12 "$APP/venv"
