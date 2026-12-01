@@ -486,3 +486,14 @@ def test_b_never_posts_an_unhedgeable_order(tmp_path):
         assert o.stake / (1 - o.q) >= 5
 
     asyncio.run(go())
+
+
+def test_geoblock_allow_list():
+    from sx_paper.live.pm_trade import geoblock_ok
+
+    assert geoblock_ok({"blocked": False, "country": "CH"})
+    assert geoblock_ok({"blocked": True, "country": "IE"})
+    assert geoblock_ok({"blocked": True, "country": "nl"})
+    assert not geoblock_ok({"blocked": True, "country": "US"})
+    assert not geoblock_ok({"blocked": True, "country": "FR"})
+    assert not geoblock_ok({"blocked": True})

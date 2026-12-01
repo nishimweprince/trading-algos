@@ -152,9 +152,16 @@ echo "    env ok for SXL_MODE=$CUR_MODE"
 
 # --- Polymarket geoblock from this host (orders only; matters for live)
 GEO="$(curl -s --max-time 10 https://polymarket.com/api/geoblock || true)"
+GEO_CC="$(echo "$GEO" | sed -n 's/.*"country":"\([A-Za-z]*\)".*/\1/p' | tr a-z A-Z)"
 if echo "$GEO" | grep -q '"blocked":true'; then
-  echo "    Polymarket GEOBLOCKED from this host: $GEO" >&2
-  [ "$CUR_MODE" = live ] && exit 1
+  case " IE JP KR MT NL " in
+    *" $GEO_CC "*)
+      # Close-only on the frontend only; the API accepts orders (pm_trade.API_OK_COUNTRIES).
+      echo "    Polymarket geoblock: website-only block for $GEO_CC, API orders allowed" ;;
+    *)
+      echo "    Polymarket GEOBLOCKED from this host: $GEO" >&2
+      [ "$CUR_MODE" = live ] && exit 1 ;;
+  esac
 else
   echo "    Polymarket geoblock: not blocked"
 fi

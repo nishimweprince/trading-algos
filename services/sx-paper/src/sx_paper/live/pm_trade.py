@@ -25,6 +25,15 @@ from ..poly import CLOB
 
 POLYGON = 137
 GEOBLOCK_URL = "https://polymarket.com/api/geoblock"
+# The geoblock endpoint answers blocked=true for these too, but Polymarket's docs
+# (docs.polymarket.com/developers/CLOB/geoblock) list them as close-only on the frontend
+# only: API orders are accepted. Malta is sports-only, which is all this trades.
+API_OK_COUNTRIES = frozenset({"IE", "JP", "KR", "MT", "NL"})
+
+
+def geoblock_ok(g: dict) -> bool:
+    """True if API orders are accepted from the host the geoblock answer describes."""
+    return not g.get("blocked") or str(g.get("country") or "").upper() in API_OK_COUNTRIES
 
 
 @dataclass
@@ -78,7 +87,7 @@ class PmTrader:
         """Geoblock + balance. Raises if orders would be refused from this host."""
         async with httpx.AsyncClient(timeout=10) as h:
             g = (await h.get(GEOBLOCK_URL)).json()
-        if g.get("blocked"):
+        if not geoblock_ok(g):
             raise RuntimeError(f"Polymarket geoblocked from this host: {g.get('country')}")
         return {"geoblock": g, "balance_usdc": await self.balance()}
 
