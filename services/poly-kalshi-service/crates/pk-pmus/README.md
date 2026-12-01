@@ -114,6 +114,17 @@ is saved on the host at `/root/pmus-epoch7-final.json`.
 - **If it fails:** the exit idea is retired with the 2 s result, and the bot stays a paper
   monitor.
 
+## Exit cost at tenth Kelly size (2026-12-01, within epoch 8)
+
+The epoch 8 verdict passed at 373 fills (10 s exit +2.22¢/share, t 3.55). Tenth Kelly is
+the candidate sizing rule after the flat-10 live pilot, but its median size is about 22
+shares (p90 40), and at 10 shares 24% of 10 s exits already sell below the best bid. Every
+exit probe now also walks tenth Kelly's counterfactual size (`kelly_t` in `alt`) into the
+same bid and journals it as `kt` on `pu_exit_probe` and `pu_exit_settle` (unsold remainder
+held). The page's "At tenth Kelly size" table shows how far below the best bid each size
+sells and the paired size cost per share against flat 10. Measurement only: entry, gate,
+flat 10 and the 150 ms arrival are unchanged, so epoch 8 continues.
+
 ## 20 and 30 s exit probes (2026-11-28, within epoch 7)
 
 `PK_PU_EXIT_DELAYS_MS` now defaults to 1, 2, 5, 10, 20 and 30 s. At 191 settled fills the

@@ -61,7 +61,8 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
   </div>
   <section><h2>Cumulative P&amp;L</h2><p class="muted" id="chart-note"></p><div class="chart" id="chart"></div></section>
   <section><h2>Recent decisions</h2><p class="muted" id="recent-note"></p><div id="recent"></div></section>
-  <section><h2>Quick exit against holding</h2><p class="muted" id="exits-note">After each fill the book is fetched 1, 2, 5, 10, 20 and 30 s later and the position walked into the bid (fee on both legs; any unsold remainder is held). Nothing is sold: every position is still held to settlement, so each row is paired with holding the same positions. t is clustered by window.</p><div id="exits"></div></section>
+  <section><h2>Quick exit against holding</h2><p class="muted" id="exits-note">After each fill the book is fetched 1, 2, 5, 10, 20 and 30 s later and the position walked into the bid (fee on both legs; any unsold remainder is held). Nothing is sold: every position is still held to settlement, so each row is paired with holding the same positions. t is clustered by window.</p><div id="exits"></div>
+  <h3>At tenth Kelly size</h3><p class="muted">The same exits walked at tenth Kelly's counterfactual size into the same bid (each walk sees the book alone). Below best bid is the average sale price under the top bid. Size cost is tenth Kelly's exit net per share minus flat 10's, paired by position. Measurement only: paper still trades flat 10.</p><div id="exits-kt"></div></section>
   <section><h2>Sizing rules (counterfactual)</h2><p class="muted">What each rule would have bought against the same book: depth at the limit, at most 2% of a $1,000 bankroll per trade and 5% per window across coins; Kelly rules instead at most $50 per trade and $100 per window (rows count only positions sized under the current Kelly cap). Paper still buys a flat 10. Kelly uses Kalshi's mid; shrunk Kelly uses c + 0.5·(q − c); calibrated Kelly uses c + β·(q − c) with β fitted on settled shadows (below); near-side Kelly uses Kalshi's bid for Up and 1 − its ask for Down, the gap halved every 10 s of book age. All Kelly rules are quarter Kelly except tenth. Dollar rules buy a fixed stake in dollars (shares = stake ÷ cost): $5, or $5/$10/$15 at under 10%, 10–20% and 20%+ return per dollar. t is clustered by window.</p><div id="sizing"></div></section>
   <section><h2>Return per dollar by price</h2><p class="muted">Settled positions by cost per share (ask + fee). A 5¢ edge is 50% of a $0.10 share but 5.6% of a $0.90 one; per share and per dollar can rank prices differently. t is clustered by window.</p><div id="by-price"></div></section>
   <section><h2>Gate: 5¢ against per dollar</h2><p class="muted" id="gate-cmp-note">Both gates as one-share shadows at the ask plus fee: the traded rule (edge ≥ 5¢) and the per-dollar rule (edge ÷ cost ≥ 10%, edge 1–15¢). The per-dollar gate keeps looking after the 5¢ entry, so both see whole windows. Return per dollar is P&amp;L ÷ cost, clustered by window.</p><div id="gate-cmp"></div></section>
@@ -326,6 +327,15 @@ function render(s) {
     { h: "t", v: (r) => fx(r.exit_t, 2) }, { h: "Hold net per share", v: (r) => cents(r.hold_c) },
     { h: "Exit − hold", v: (r) => cents(r.diff_c) }, { h: "t (paired)", v: (r) => fx(r.diff_t, 2) },
   ], ex.rows || [], "No exit probes yet."));
+  $("exits-kt").replaceChildren(table([
+    { h: "Exit after", v: (r) => r.label }, { h: "Fills", v: (r) => String(r.kt?.probes ?? 0) },
+    { h: "Avg shares", v: (r) => fx(r.kt?.avg_shares, 1) },
+    { h: "Fully sold", v: (r) => pct(r.kt?.full_rate) }, { h: "Shares sold", v: (r) => pct(r.kt?.sold_frac) },
+    { h: "Below best bid (flat 10)", v: (r) => cents(r.kt?.slip_flat_c) }, { h: "Below best bid (tenth Kelly)", v: (r) => cents(r.kt?.slip_c) },
+    { h: "Settled", v: (r) => String(r.kt?.n ?? 0) }, { h: "Exit net per share", v: (r) => cents(r.kt?.exit_c) },
+    { h: "t", v: (r) => fx(r.kt?.exit_t, 2) }, { h: "Hold net per share", v: (r) => cents(r.kt?.hold_c) },
+    { h: "Size cost per share", v: (r) => cents(r.kt?.size_cost_c) }, { h: "t (paired)", v: (r) => fx(r.kt?.size_cost_t, 2) },
+  ], (ex.rows || []).filter((r) => r.kt && r.kt.probes), "No tenth Kelly exit probes yet."));
   const gc = s.gap_cal || {};
   const cal = (s.live && s.live.cal) || {};
   $("gap-cal-note").textContent = `Settled shadows of epochs ${(gc.epochs || []).join(", ")} (the first gap of at least 3¢ per coin-window): the gap predicted to Kalshi's mid and to its near side, against the realized gap (won − cost). β is realized ÷ predicted: 1 means Kalshi is right, 0 means the gap is noise. Calibrated Kelly now uses β = ${fx(cal.beta, 2)} from ${cal.n ?? 0} shadows, shrunk toward ${fx(cal.prior, 2)}.`;

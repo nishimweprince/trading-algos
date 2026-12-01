@@ -554,11 +554,13 @@ impl Summary {
                 let ex = clustered(&rows_of(d, "pnl"));
                 let hold = clustered(&rows_of(d, "hold_pnl"));
                 let diff = clustered(&rows_of(d, "diff"));
+                let kt = self.exit_sized(d, &ps);
                 let v = json!({"label": format!("{:.0} s", d as f64 / 1000.0), "delay_ms": d, "probes": ps.len(),
                        "full_rate": if ps.is_empty() { Value::Null } else { round(full as f64 / ps.len() as f64, 3) },
                        "sold_frac": if want > 0.0 { round(sold / want, 3) } else { Value::Null },
                        "n": ex["n"], "windows": ex["windows"], "exit_c": ex["net_c"], "exit_se": ex["se_c"], "exit_t": ex["t"],
-                       "hold_c": hold["net_c"], "diff_c": diff["net_c"], "diff_se": diff["se_c"], "diff_t": diff["t"]});
+                       "hold_c": hold["net_c"], "diff_c": diff["net_c"], "diff_se": diff["se_c"], "diff_t": diff["t"],
+                       "kt": kt});
                 if d == self.exit_primary_ms {
                     let n = ex["n"].as_u64().unwrap_or(0) as usize;
                     let t = ex["t"].as_f64();
@@ -572,6 +574,49 @@ impl Summary {
             })
             .collect();
         json!({"rows": rows, "primary": primary})
+    }
+
+    /// The same exit at tenth Kelly's size (walked into the same bid): how much
+    /// the bid took, net per share, and the paired cost of the bigger size per
+    /// share against the flat-10 exit of the same positions.
+    fn exit_sized(&self, d: i64, ps: &[&Value]) -> Value {
+        let ps: Vec<&Value> = ps.iter().copied().filter(|p| p.get("kt").is_some_and(Value::is_object)).collect();
+        let settles: Vec<&Value> =
+            self.exit_settles.iter().filter(|s| i(s, "delay_ms") == d && s.get("kt").is_some_and(Value::is_object)).collect();
+        let rows = |k: &str| -> Vec<Row> {
+            settles
+                .iter()
+                .map(|s| Row { key: (String::new(), i(s, "open")), shares: f(&s["kt"], "shares"), pnl: f(&s["kt"], k) })
+                .filter(|r| r.shares.is_finite() && r.shares > 0.0 && r.pnl.is_finite())
+                .collect()
+        };
+        // Per position: kt exit ¢/share − flat exit ¢/share (one row each).
+        let size_cost: Vec<Row> = settles
+            .iter()
+            .map(|s| Row {
+                key: (String::new(), i(s, "open")),
+                shares: 1.0,
+                pnl: f(&s["kt"], "pnl") / f(&s["kt"], "shares") - f(s, "pnl") / f(s, "shares"),
+            })
+            .filter(|r| r.pnl.is_finite())
+            .collect();
+        let mean = |xs: &[f64]| if xs.is_empty() { f64::NAN } else { xs.iter().sum::<f64>() / xs.len() as f64 };
+        let slip = |avg: &dyn Fn(&Value) -> f64| -> Value {
+            let xs: Vec<f64> = ps.iter().map(|p| 100.0 * (f(p, "best_bid") - avg(p))).filter(|x| x.is_finite()).collect();
+            round(mean(&xs), 2)
+        };
+        let want: f64 = ps.iter().map(|p| f(&p["kt"], "shares")).filter(|x| x.is_finite()).sum();
+        let sold: f64 = ps.iter().map(|p| f(&p["kt"], "sold")).filter(|x| x.is_finite()).sum();
+        let full = ps.iter().filter(|p| f(&p["kt"], "sold") >= f(&p["kt"], "shares") - 1e-9).count();
+        let ex = clustered(&rows("pnl"));
+        let hold = clustered(&rows("hold_pnl"));
+        let cost = clustered(&size_cost);
+        json!({"probes": ps.len(), "avg_shares": if ps.is_empty() { Value::Null } else { round(want / ps.len() as f64, 1) },
+               "full_rate": if ps.is_empty() { Value::Null } else { round(full as f64 / ps.len() as f64, 3) },
+               "sold_frac": if want > 0.0 { round(sold / want, 3) } else { Value::Null },
+               "slip_flat_c": slip(&|p| f(p, "avg")), "slip_c": slip(&|p| f(&p["kt"], "avg")),
+               "n": ex["n"], "windows": ex["windows"], "exit_c": ex["net_c"], "exit_se": ex["se_c"], "exit_t": ex["t"],
+               "hold_c": hold["net_c"], "size_cost_c": cost["net_c"], "size_cost_se": cost["se_c"], "size_cost_t": cost["t"]})
     }
 
     /// Settled positions weighted by dollars: `clustered` with shares = cost,
@@ -918,6 +963,31 @@ mod tests {
         assert_eq!(r["hold_c"], -1.0);
         assert_eq!(r["diff_c"], 25.0);
         assert_eq!(v["exits"]["primary"]["verdict"], "collecting");
+        assert_eq!(r["kt"]["probes"], 0); // no tenth Kelly size journaled
+    }
+
+    #[test]
+    fn exit_study_scores_the_tenth_kelly_size_beside_flat() {
+        let mut s = Summary { epoch: "8".into(), exit_primary_ms: 10_000, ..Summary::default() };
+        // Flat 10 sells at 0.58 (the best bid); 30 tenth-Kelly shares walk down to 0.56 average.
+        for (id, open) in [(1, 0), (2, 900)] {
+            s.ingest(&json!({"type": "pu_exit_probe", "epoch": "8", "id": id, "open": open, "delay_ms": 10_000,
+                             "shares": 10.0, "sold": 10.0, "best_bid": 0.58, "avg": 0.58,
+                             "kt": {"shares": 30.0, "sold": 30.0, "avg": 0.56}}));
+            s.ingest(&json!({"type": "pu_exit_settle", "epoch": "8", "id": id, "open": open, "delay_ms": 10_000,
+                             "shares": 10.0, "pnl": 0.3, "hold_pnl": 4.5, "diff": -4.2,
+                             "kt": {"shares": 30.0, "sold": 30.0, "pnl": 0.3, "hold_pnl": 13.5, "diff": -13.2}}));
+        }
+        let v = s.snapshot(json!({}), NS);
+        let k = &v["exits"]["rows"][0]["kt"];
+        assert_eq!(k["probes"], 2);
+        assert_eq!(k["avg_shares"], 30.0);
+        assert_eq!(k["full_rate"], 1.0);
+        assert_eq!(k["slip_flat_c"], 0.0);
+        assert_eq!(k["slip_c"], 2.0);
+        assert_eq!(k["exit_c"], 1.0); // 0.6 / 60 shares
+        assert_eq!(k["hold_c"], 45.0);
+        assert_eq!(k["size_cost_c"], -2.0); // 1¢ − 3¢ per share
     }
 
     #[test]

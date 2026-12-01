@@ -217,7 +217,23 @@ pub struct ExitProbe {
     pub epoch: String,
     #[serde(default)]
     pub settled: bool,
+    /// The same exit at tenth Kelly's counterfactual size (none when it bought nothing).
+    #[serde(default)]
+    pub kt: Option<SizedExit>,
 }
+
+/// A quick exit walked at another rule's size against the same bid.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SizedExit {
+    pub shares: f64,
+    pub entry_cost: f64,
+    pub sold: f64,
+    pub proceeds: f64,
+    pub fee: f64,
+}
+
+/// The sizing rule whose exit cost the quick-exit study also measures.
+pub const EXIT_SIZED_RULE: &str = "kelly_t";
 
 /// What a paper order would have filled had it arrived `delay_ms` after the decision.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1052,6 +1068,16 @@ impl Engine {
         let entry_cost = p.usd + p.fee;
         let best = levels.first().map_or(f64::NAN, |l| l.0);
         let pnl_sold = proceeds - fee - entry_cost * sold / p.shares.max(1e-9);
+        // Tenth Kelly's size walked into the same bid (each walk sees the book alone).
+        let kt = p.alt.get(EXIT_SIZED_RULE).filter(|a| a.shares > 1e-9).map(|a| {
+            let (sold, proceeds, fee) = walk(&levels, a.shares, |x| Self::fee(theta, x));
+            SizedExit { shares: a.shares, entry_cost: a.usd + a.fee, sold, proceeds, fee }
+        });
+        let kt_json = kt.map_or(Value::Null, |k| {
+            json!({"shares": r4(k.shares), "entry_cost": r4(k.entry_cost), "sold": r4(k.sold), "proceeds": r4(k.proceeds),
+                   "fee": r6(k.fee), "avg": if k.sold > 1e-9 { r4(k.proceeds / k.sold) } else { Value::Null },
+                   "pnl_sold": r4(k.proceeds - k.fee - k.entry_cost * k.sold / k.shares)})
+        });
         self.record(
             t_ns,
             "pu_exit_probe",
@@ -1062,7 +1088,7 @@ impl Engine {
                    "sold": r4(sold), "proceeds": r4(proceeds), "fee": r6(fee),
                    "avg": if sold > 1e-9 { r4(proceeds / sold) } else { Value::Null },
                    "pnl_sold": r4(pnl_sold), "per_share_sold": if sold > 1e-9 { r4(pnl_sold / sold) } else { Value::Null },
-                   "epoch": self.cfg.epoch}),
+                   "kt": kt_json, "epoch": self.cfg.epoch}),
         );
         self.p.exits.push(ExitProbe {
             id,
@@ -1077,6 +1103,7 @@ impl Engine {
             fee,
             epoch: self.cfg.epoch.clone(),
             settled: false,
+            kt,
         });
         self.dirty = true;
     }
@@ -1194,11 +1221,17 @@ impl Engine {
             // Sold shares exit at the bid; any remainder is held to settlement.
             let pnl = ex.proceeds - ex.fee + (ex.shares - ex.sold) * payout - ex.entry_cost;
             let hold = ex.shares * payout - ex.entry_cost;
+            let kt = ex.kt.map_or(Value::Null, |k| {
+                let pnl = k.proceeds - k.fee + (k.shares - k.sold) * payout - k.entry_cost;
+                let hold = k.shares * payout - k.entry_cost;
+                json!({"shares": r4(k.shares), "sold": r4(k.sold), "full": k.sold >= k.shares - 1e-9,
+                       "pnl": r4(pnl), "hold_pnl": r4(hold), "diff": r4(pnl - hold)})
+            });
             probe_recs.push((
                 "pu_exit_settle",
                 json!({"id": ex.id, "asset": asset, "open": open, "delay_ms": ex.delay_ms, "won": won,
                        "shares": r4(ex.shares), "sold": r4(ex.sold), "full": ex.sold >= ex.shares - 1e-9,
-                       "pnl": r4(pnl), "hold_pnl": r4(hold), "diff": r4(pnl - hold), "epoch": ex.epoch}),
+                       "pnl": r4(pnl), "hold_pnl": r4(hold), "diff": r4(pnl - hold), "kt": kt, "epoch": ex.epoch}),
             ));
         }
         if !probe_recs.is_empty() {
@@ -1574,6 +1607,12 @@ mod tests {
         assert_eq!(two["full"], true);
         let ten = st.iter().find(|r| r["delay_ms"] == 10_000).unwrap();
         assert_eq!(ten["diff"].as_f64().unwrap(), 0.0);
+        // Tenth Kelly's size walks the same bid on its own: at +2 s it sells 6 at 0.58, then 0.57.
+        let kt = &ex[0]["kt"];
+        let want = kt["shares"].as_f64().unwrap();
+        assert!(want > 0.0, "{}", ex[0]);
+        assert!((kt["sold"].as_f64().unwrap() - want.min(16.0)).abs() < 1e-3, "{kt}");
+        assert!(two["kt"]["pnl"].is_number() && two["kt"]["hold_pnl"].is_number(), "{two}");
         // A down position sells No at 1 − the Yes offer.
         assert_eq!(exit_levels(false, &[(0.4, 5.0)], &[(0.45, 3.0), (0.47, 2.0)]), vec![(0.55, 3.0), (0.53, 2.0)]);
     }
