@@ -60,10 +60,13 @@ pub struct Config {
     pub kg: KgConfig,
     /// The sizing and Kalshi-hedge study beside every strategy (epoch 4).
     pub study: StudyConfig,
+    /// Paper positions of the endgame and shadow rules are hedged on Kalshi at
+    /// the fill, and their P&L includes the Kalshi leg (epoch 4). Paper only.
+    pub hedge: bool,
     pub kalshi_key_id: Option<String>,
     pub kalshi_key_path: Option<PathBuf>,
     pub kalshi_ws_url: String,
-    // --- spot (recorded only; no rule reads it) ---
+    // --- spot: the model's price since epoch 4 (Coinbase, Binance fallback) ---
     pub spot: bool,
     pub coinbase_ws_url: String,
     pub binance_ws_url: String,
@@ -96,14 +99,6 @@ pub struct Config {
     pub host_tag: String,
     pub gamma_url: String,
     pub poly_ws_url: String,
-    /// PolyBolt (`wss://ws-live-v2.polymarket.com/ws`): Chainlink prices since 2026-11-30.
-    pub rtds_url: String,
-    /// PolyBolt's auth: the CLOB API key set, and a Chainlink Data Streams key
-    /// for `provider: chainlink` (without it no Chainlink prices arrive).
-    pub poly_api_key: Option<String>,
-    pub poly_api_secret: Option<String>,
-    pub poly_api_passphrase: Option<String>,
-    pub chainlink_api_key: Option<String>,
     pub clob_url: String,
     // --- wallet (live only) ---
     pub private_key: Option<String>,
@@ -287,6 +282,7 @@ impl Config {
                 cons_age_half_ms: e.num("PK_EG_CONS_AGE_HALF_MS", 10_000.0)?,
                 cal_prior_n: e.num("PK_EG_CAL_PRIOR_N", 20.0)?,
             },
+            hedge: !matches!(e.or("PK_EG_HEDGE", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
             kalshi_key_id: e.get("KALSHI_API_KEY_ID"),
             kalshi_key_path: e.get("KALSHI_PRIVATE_KEY_PATH").map(|p| expand(&p)),
             kalshi_ws_url: e.or("KALSHI_WS_URL", "wss://api.elections.kalshi.com/trade-api/ws/v2"),
@@ -316,11 +312,7 @@ impl Config {
             host_tag: e.or("PK_EG_HOST_TAG", ""),
             gamma_url: e.or("POLY_GAMMA_URL", "https://gamma-api.polymarket.com"),
             poly_ws_url: e.or("POLY_WS_URL", "wss://ws-subscriptions-clob.polymarket.com/ws/market"),
-            rtds_url: e.or("POLY_RTDS_URL", "wss://ws-live-v2.polymarket.com/ws"),
-            poly_api_key: e.get("POLY_API_KEY"),
-            poly_api_secret: e.get("POLY_API_SECRET"),
-            poly_api_passphrase: e.get("POLY_API_PASSPHRASE"),
-            chainlink_api_key: e.get("CHAINLINK_API_KEY"),
+
             clob_url: e.or("POLY_CLOB_URL", "https://clob.polymarket.com"),
             private_key: e.get("POLY_PRIVATE_KEY").or_else(|| {
                 e.get("POLY_PRIVATE_KEY_FILE")
@@ -359,10 +351,13 @@ impl Config {
             anyhow::ensure!(k.trade_risk_frac > 0.0 && k.window_risk_frac >= k.trade_risk_frac, "need 0 < TRADE_RISK_FRAC ≤ WINDOW_RISK_FRAC");
             anyhow::ensure!(k.kelly_trade_usd > 0.0 && k.kelly_window_usd >= k.kelly_trade_usd, "need 0 < KELLY_TRADE_USD ≤ KELLY_WINDOW_USD");
         }
-        {
-            let creds = [&c.poly_api_key, &c.poly_api_secret, &c.poly_api_passphrase];
-            let n = creds.iter().filter(|x| x.is_some()).count();
-            anyhow::ensure!(n == 0 || n == 3, "POLY_API_KEY, POLY_API_SECRET and POLY_API_PASSPHRASE go together");
+        anyhow::ensure!(c.spot, "PK_EG_SPOT=no leaves the model without a price (spot is its feed since epoch 4)");
+        if c.hedge {
+            anyhow::ensure!(
+                c.kalshi_key_id.is_some() && c.kalshi_key_path.is_some(),
+                "PK_EG_HEDGE=yes needs Kalshi's book: set KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PATH (or PK_EG_HEDGE=no)"
+            );
+            anyhow::ensure!(c.mode == Mode::Paper, "PK_EG_HEDGE=yes is paper only: there is no Kalshi order path (set PK_EG_HEDGE=no for live)");
         }
         anyhow::ensure!(c.sd_mult_early > 0.0 && c.sd_mult_from_s >= 0, "PK_EG_SD_MULT_* must be positive");
         anyhow::ensure!(
@@ -408,7 +403,8 @@ mod tests {
 
     /// The Kalshi-lead rule off unless a test sets it (it needs a Kalshi key).
     fn vars(kv: &[(&str, &str)]) -> HashMap<String, String> {
-        let mut v: HashMap<String, String> = HashMap::from([("PK_EG_KG".to_string(), "no".to_string())]);
+        let mut v: HashMap<String, String> =
+            HashMap::from([("PK_EG_KG".to_string(), "no".to_string()), ("PK_EG_HEDGE".to_string(), "no".to_string())]);
         v.extend(kv.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         v
     }
@@ -437,8 +433,19 @@ mod tests {
         assert!(c.study.on);
         assert_eq!((c.study.kalshi_fee_rate, c.study.hedge_min_lock), (0.07, 0.01));
         assert_eq!((c.study.caps.kelly_trade_usd, c.study.caps.kelly_window_usd, c.study.caps.bankroll_usd), (50.0, 100.0, 1_000.0));
-        assert_eq!(c.rtds_url, "wss://ws-live-v2.polymarket.com/ws");
-        assert!(Config::from_vars(vars(&[("PK_EG_KALSHI_FILTER", "no"), ("POLY_API_KEY", "k")])).is_err());
+        assert!(Config::from_vars(vars(&[("PK_EG_KALSHI_FILTER", "no"), ("PK_EG_SPOT", "no")])).is_err());
+    }
+
+    #[test]
+    fn the_hedge_needs_kalshi_and_stays_paper() {
+        let key = [("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"), ("PK_EG_HEDGE", "yes")];
+        assert!(Config::from_vars(vars(&key)).unwrap().hedge);
+        assert!(Config::from_vars(vars(&[("PK_EG_HEDGE", "yes"), ("PK_EG_KALSHI_FILTER", "no")])).is_err());
+        let mut live = key.to_vec();
+        live.extend([("PK_EG_MODE", "live"), ("PK_EG_LIVE_CONFIRM", "yes"), ("POLY_PRIVATE_KEY", "0xabc"),
+                     ("POLY_FUNDER", "0xdef"), ("POLY_RELAYER_API_KEY", "k")]);
+        let e = Config::from_vars(vars(&live)).unwrap_err();
+        assert!(e.to_string().contains("paper only"), "{e}");
     }
 
     #[test]

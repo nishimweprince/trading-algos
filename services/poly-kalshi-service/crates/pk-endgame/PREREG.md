@@ -127,37 +127,52 @@ optimistic or pessimistic; the fill rate is reported.
 
 **Not allowed before the read:** changing any value above or excluding coins.
 
-## Epoch 4: PolyBolt feed, sizing and Kalshi-hedge study (registered 2026-12-02, before deployment)
+## Epoch 4: spot-driven model, Kalshi-hedged paper P&L, sizing study (registered 2026-12-02, before deployment)
 
 **Why a new epoch.** Polymarket moved its Chainlink prices off the public RTDS
-socket on 2026-11-30 13:49Z; the endgame rule has made no decisions since. The
-feed is now PolyBolt (`wss://ws-live-v2.polymarket.com/ws`, CLOB API key plus a
-Chainlink Data Streams key), and the bot moves from Contabo (France) to a
-Dublin host. Different feed, different host: epoch 3 is closed as a baseline
-(endgame 173 settled, +1.87¢/share, t 0.64; spread10 +4.25¢, t 1.11).
+socket on 2026-11-30 13:49Z; the endgame rule has made no decisions since. Its
+replacement (PolyBolt) needs a Chainlink Data Streams key, and by the owner's
+choice the bot uses no Chainlink feed at all. The model's price is now **exchange
+spot**: the Coinbase mid, or when Coinbase is more than 3 s old the Binance mid
+scaled by a running Coinbase/Binance ratio (EWMA 0.01, updated while both are
+fresh). Everything else in the model (60 s averages, σ, sd floor and multiplier)
+reads this series as it read Chainlink's. Polymarket still settles on Chainlink:
+how often the spot averages agree with Polymarket's outcome
+(`eg_resolution.agree`; RTDS Chainlink was 99.7%) is reported as the basis risk.
+The bot also moves from Contabo (France) to a Dublin host. Different price,
+different host: epoch 3 is closed as a baseline (endgame 173 settled,
++1.87¢/share, t 0.64; spread10 +4.25¢, t 1.11).
 
 **Rules unchanged.** The endgame rule, the four shadow rules and `kg` keep every
 value above. KG-1 was read on 2026-12-02 at 1,132 settled: the 2 s exit lost
 1.03¢/share (t −5.3), **FAIL**. By the owner's choice `kg` keeps running
 unchanged, as data for the study below only; no new claim is made for it.
 
-**The study (new, counterfactual, never traded).** Every decision of every
+**Hedged P&L (new, paper).** Each paper fill of the endgame rule and of the four
+shadow rules buys the opposite side on Kalshi, on Kalshi's book at the fill,
+level by level while each share locks ≥ 1¢ after both fees (Kalshi
+0.07·p(1 − p), rounded up to the cent); an Up position takes Kalshi Yes bids as
+No at 1 − bid. The position's P&L is the Polymarket leg plus the Kalshi leg,
+which settles on Kalshi's own result; a window waits up to 30 min after the
+close for it, then settles the Kalshi leg on Polymarket's (`kalshi_fallback`).
+Open cost and the daily halt include the Kalshi leg. Polymarket-only P&L is
+journaled beside it (`pnl_pm`). There is no Kalshi order path: live mode refuses
+`PK_EG_HEDGE=yes`. `kg` (exit-based P&L) is not hedged.
+
+**The study (counterfactual, never traded).** Every decision of every
 strategy is also sized by the nine pk-pmus rules (flat 10; tiers 10/20/30 at
 edge < 8 / 8–11 / ≥ 11¢; quarter, tenth, shrunk and near-side Kelly, calibrated
 Kelly; $5 flat; $5 × 1/2/3 by return per dollar), $1,000 bankroll, Kelly caps
 $50 a trade / $100 a window, the rest $20 / $50, filled on paper against the
 book 250 ms after the decision up to the strategy's limit. Each rule's fill is
-hedged on Kalshi's opposite side, level by level while each share locks ≥ 1¢
-after both fees (Kalshi 0.07·p(1 − p), rounded up to the cent), twice: on
-Kalshi's book **at the decision** and **at the fill**. The Kalshi leg settles on
-Kalshi's own result (Polymarket's when Kalshi has none).
+hedged as above twice: on Kalshi's book **at the decision** and **at the fill**.
 
 **Reads, once, after ≥ 150 settled endgame positions over ≥ 3 days:**
-1. Endgame rule (H1 as before): net ¢/share > 0, window-clustered t ≥ 2.
-2. Hedge: the flat size hedged at the **fill**, net ¢/share > 0 with t ≥ 2,
-   and its worst drawdown below the unhedged one. The decision-time hedge is
-   reported beside it but cannot pass alone: it assumes both orders go out at
-   once and only one may fill.
+1. Endgame rule (H1): **hedged** net ¢/share > 0, window-clustered t ≥ 2.
+   Polymarket-only P&L and the spot-vs-Polymarket agreement are reported beside it.
+2. Hedge: hedged worst drawdown below the Polymarket-only one; the study's
+   decision-time hedge is reported beside the fill-time one but cannot pass
+   alone (it assumes both orders go out at once and only one may fill).
 3. Sizing: reported per rule (P&L, return on risk, worst drawdown, P&L ÷ DD);
    descriptive only, no pass/fail.
 

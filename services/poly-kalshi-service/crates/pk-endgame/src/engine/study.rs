@@ -90,6 +90,31 @@ impl Engine {
         self.cfg.study.caps
     }
 
+    /// The paper Kalshi hedge of a fill (epoch 4, in the P&L): `shares` bought
+    /// for `pm_total` all-in, hedged on Kalshi's opposite side as it stands now,
+    /// level by level while each share locks at least the minimum. Off with `PK_EG_HEDGE=no`.
+    pub(super) fn paper_hedge(&self, i: usize, open: i64, up: bool, shares: f64, pm_total: f64, t_ns: i64) -> (Option<Hedge>, Value) {
+        if !self.cfg.hedge || shares <= 1e-9 {
+            return (None, Value::Null);
+        }
+        let Some((lv, age)) = self.hedge_book(i, open, up, t_ns) else {
+            return (None, json!({"got": 0.0, "why": "no_kalshi_book"}));
+        };
+        let c = pm_total / shares;
+        let (rate, min) = (self.cfg.study.kalshi_fee_rate, self.cfg.study.hedge_min_lock);
+        let h = hedge_walk(&lv, shares, c, rate, min);
+        let lock = if h.got > 1e-9 { r4(1.0 - c - (h.usd + h.fee) / h.got) } else { Value::Null };
+        let mut v = self.hedge_json(&lv, age, c);
+        if let Some(m) = v.as_object_mut() {
+            m.insert("got".into(), r4(h.got));
+            m.insert("usd".into(), r4(h.usd));
+            m.insert("fee".into(), r4(h.fee));
+            m.insert("lock".into(), lock);
+            m.remove("levels");
+        }
+        (Some(h), v)
+    }
+
     /// Kalshi's hedge side for a window, if its feed and book are alive.
     fn hedge_book(&self, i: usize, open: i64, pm_up: bool, t_ns: i64) -> Option<(Vec<(f64, f64)>, i64)> {
         let w = self.windows.get(&(i, open))?;

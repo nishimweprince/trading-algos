@@ -419,6 +419,32 @@ impl Summary {
     pub fn snapshot(&self, live: Value, now_ns: i64) -> Value {
         let now_s = now_ns / NS;
         let all = clustered(&self.rows(|_| true));
+        // The Kalshi hedge (epoch 4): the same positions on Polymarket alone, and how much was hedged.
+        let unhedged = clustered(
+            &self
+                .settles
+                .iter()
+                .map(|s| Row {
+                    key: (s["asset"].as_str().unwrap_or_default().to_owned(), i(s, "open")),
+                    shares: f(s, "shares"),
+                    pnl: s["pnl_pm"].as_f64().unwrap_or(f(s, "pnl")),
+                })
+                .collect::<Vec<_>>(),
+        );
+        let (hedged_sh, filled_sh): (f64, f64) = self
+            .settles
+            .iter()
+            .map(|s| (s["hedged_shares"].as_f64().unwrap_or(0.0), f(s, "shares")))
+            .filter(|x| x.1.is_finite())
+            .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let hedge = json!({
+            "unhedged": unhedged,
+            "hedged_share": if filled_sh > 0.0 { round(hedged_sh / filled_sh, 3) } else { Value::Null },
+            "k_pnl": round(self.settles.iter().filter_map(|s| s["k_pnl"].as_f64()).sum(), 2),
+            "kalshi_fallbacks": self.settles.iter().filter(|s| s["kalshi_fallback"].as_bool() == Some(true)).count(),
+            "venues_disagree": self.settles.iter()
+                .filter(|s| s["kalshi_outcome"].as_str().is_some_and(|k| Some(k) != s["outcome"].as_str())).count(),
+        });
         let n = self.settles.len();
         let t_first = self.settles.iter().map(|s| i(s, "t_ns")).min();
         let t_last = self.settles.iter().map(|s| i(s, "t_ns")).max();
@@ -560,6 +586,7 @@ impl Summary {
                 "since_ms": self.first_ns.map(|t| t / 1_000_000),
             },
             "all": all,
+            "hedge": hedge,
             "epoch": self.epoch,
             "epoch_since_ms": self.epoch_start_ns.map(|t| t / 1_000_000),
             "baseline": {
@@ -594,6 +621,22 @@ mod tests {
 
     fn settle(id: u64, asset: &str, open: i64, pnl: f64, won: bool, t_ns: i64) -> Value {
         json!({"type": "eg_settle", "id": id, "asset": asset, "open": open, "shares": 10.0, "pnl": pnl, "won": won, "t_ns": t_ns})
+    }
+
+    #[test]
+    fn results_show_the_hedged_and_the_polymarket_only_pnl() {
+        let mut s = Summary { epoch: "4".into(), ..Summary::default() };
+        for (k, (pnl_pm, k_pnl, ko)) in [(1.73, -1.07, "yes"), (-8.27, 8.93, "no"), (1.73, -1.07, "no")].into_iter().enumerate() {
+            s.ingest(&json!({"type": "eg_settle", "epoch": "4", "id": k, "asset": "BTC", "open": 1_800_000_000 + 900 * k as i64,
+                             "outcome": "yes", "kalshi_outcome": ko, "shares": 10.0, "hedged_shares": 10.0,
+                             "pnl": pnl_pm + k_pnl, "pnl_pm": pnl_pm, "k_pnl": k_pnl, "kalshi_fallback": false, "t_ns": k}));
+        }
+        let v = s.snapshot(json!({}), 0);
+        assert_eq!(v["all"]["pnl"].as_f64().unwrap(), 1.98); // each window locks +0.66
+        assert_eq!(v["hedge"]["unhedged"]["pnl"].as_f64().unwrap(), -4.81);
+        assert_eq!(v["hedge"]["k_pnl"].as_f64().unwrap(), 6.79);
+        assert_eq!(v["hedge"]["hedged_share"].as_f64().unwrap(), 1.0);
+        assert_eq!(v["hedge"]["venues_disagree"].as_u64().unwrap(), 2);
     }
 
     #[test]

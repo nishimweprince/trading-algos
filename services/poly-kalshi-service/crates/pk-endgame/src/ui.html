@@ -100,7 +100,7 @@ const utcShort = (ms) => { const d = new Date(ms); return `${MON[d.getUTCMonth()
 const GATE_NAMES = {
   fired: "Entered", edge: "No edge of 4¢ after fee", price_range: "Ask outside 0.05–0.97",
   no_open_avg: "Not running at the open", open_coverage: "Opening average incomplete",
-  stale_chainlink: "Chainlink feed stale", no_chainlink: "No Chainlink ticks", no_sigma: "Volatility warming up",
+  stale_price: "Spot price stale", no_price: "No spot price yet", no_sigma: "Volatility warming up",
   no_fair: "No fair value", no_book: "No order book", halted: "Daily loss halt", kill: "Kill file",
   entries_done: "Already entered", max_open_cost: "Open-cost cap", "not reached": "Entry window not reached",
   edge_too_big: "Edge over 12¢ (taken for model error)", no_kalshi: "No usable Kalshi book",
@@ -203,10 +203,11 @@ function render(s) {
   const isLive = live.mode === "live";
   $("title").textContent = "Polymarket Endgame" + (isLive ? " · LIVE" : " · Paper") + (s.epoch ? " · Epoch " + s.epoch : "");
   document.title = $("title").textContent;
-  const ages = Object.values(live.chainlink_age_ms || {}).filter(num);
+  const ages = Object.values(live.price_age_ms || {}).filter(num);
   const worst = ages.length ? Math.max(...ages) : null;
   const kalshiOk = !live.kalshi_filter || (live.kalshi_connected && num(live.kalshi_age_ms) && live.kalshi_age_ms < 5000);
-  const feedsOk = live.rtds_connected && live.poly_connected && worst != null && worst < 5000 && kalshiOk;
+  const spotOk = (live.spot_connected || []).some(Boolean);
+  const feedsOk = spotOk && live.poly_connected && worst != null && worst < 5000 && kalshiOk;
   const state = live.halted ? "Entries halted (daily loss limit)" : live.killed ? "Entries paused (kill file)"
     : feedsOk ? "Feeds connected" : "Feeds degraded";
   $("sub").textContent = [state, live.host, live.uptime_s != null ? "up " + dur(live.uptime_s) : null, "Updated " + utc(s.now_ms) + " UTC"].filter(Boolean).join(" · ");
@@ -215,10 +216,15 @@ function render(s) {
   const since = s.epoch_since_ms ? ` since ${utcShort(s.epoch_since_ms)} UTC` : "";
   $("results-note").textContent = (all.n ? `${all.n} settled${since}` : `Waiting for the first settled position${since}`)
     + (base.n ? ` · epoch ${((s.baseline || {}).epochs || []).join(", ")} baseline: ${base.n} settled, ${cents(base.net_c)}/share, ${usd(base.pnl)}` : "");
+  const hg = s.hedge || {};
+  const un = hg.unhedged || {};
   pairs("results", [
-    ["Net P&L after fees", usd(all.pnl)],
+    ["Net P&L after fees (Kalshi-hedged)", usd(all.pnl)],
     ["Net per share", cents(all.net_c)],
     ["t (window-clustered)", sg(all.t, 2)],
+    ["Polymarket alone", `${usd(un.pnl)} · ${cents(un.net_c)}/share · t ${sg(un.t, 2)}`],
+    ["Hedged on Kalshi", `${pct(hg.hedged_share)} of shares · Kalshi leg ${usd(hg.k_pnl)}`],
+    ["Venues disagreed", `${hg.venues_disagree ?? 0}` + (hg.kalshi_fallbacks ? ` · ${hg.kalshi_fallbacks} settled on Polymarket's result (Kalshi late)` : "")],
   ]);
   $("today-note").textContent = `${k.decisions || 0} decisions in total · fill rate ${pct(k.fill_rate)}`;
   pairs("today", [
@@ -234,18 +240,18 @@ function render(s) {
     ["Days", `${fx(g.days.have, 1)} / ${g.days.need}`],
     ["US hours", `${g.us_hours.have || 0} / 30`],
     ["Edge t", `${sg(all.t, 2)} / ${g.edge.need_t}`],
-    ["TWAP match", `${pct(g.agree.have, 2)} / 99%`],
+    ["Spot TWAP vs Polymarket", `${pct(g.agree.have, 2)} / 99%`],
   ]);
   const c = live.counters || {};
   const conn = (x) => x ? "connected" : x === false ? "disconnected" : "off";
-  const rp = (live.rtds || {}).problem;
-  $("feeds-note").textContent = (rp ? `Chainlink: ${rp} · ` : "") + `Chainlink ${conn(live.rtds_connected)} · Polymarket ${conn(live.poly_connected)} · Kalshi ${conn(live.kalshi_connected)}`
+  const srcs = Object.entries(live.price_src || {}).filter(([, v]) => v === "bn").map(([a]) => a);
+  $("feeds-note").textContent = `Price: Coinbase${srcs.length ? ` (Binance fallback for ${srcs.join(", ")})` : ""} · Polymarket ${conn(live.poly_connected)} · Kalshi ${conn(live.kalshi_connected)}`
     + (live.kalshi_filter ? " (filter on)" : " (filter off)");
   pairs("feeds", [
-    ["Oldest tick", worst != null ? (worst / 1000).toFixed(1) + " s" : "—"],
+    ["Oldest price", worst != null ? (worst / 1000).toFixed(1) + " s" : "—"],
     ["Kalshi", num(live.kalshi_age_ms) ? (live.kalshi_age_ms / 1000).toFixed(1) + " s · " + (live.kalshi_books ?? 0) + " books" : "—"],
-    ["Spot (recorded)", Object.entries(live.spot_age_ms || {}).map(([v, ms]) => `${v === "cb" ? "Coinbase" : "Binance"} ${num(ms) ? (ms / 1000).toFixed(1) + " s" : "—"}`).join(" · ") || "off"],
-    ["Ticks", String(c.ticks ?? 0)],
+    ["Spot venues", Object.entries(live.spot_age_ms || {}).map(([v, ms]) => `${v === "cb" ? "Coinbase" : "Binance"} ${num(ms) ? (ms / 1000).toFixed(1) + " s" : "—"}`).join(" · ") || "off"],
+    ["Price seconds", String(c.ticks ?? 0)],
     ["Book frames", String(c.poly_frames ?? 0)],
     ["Windows", String(k.windows ?? 0)],
   ]);

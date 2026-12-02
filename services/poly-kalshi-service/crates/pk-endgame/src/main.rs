@@ -1,7 +1,8 @@
 //! `pk-endgame`: in the last minute of a Polymarket 15-minute Up/Down window,
 //! most of the settlement average (the Chainlink 60 s TWAP) is already
-//! printed. This process prices what is left, and buys the side the book
-//! still underprices. Paper by default; a process of its own (own sockets,
+//! printed. This process prices what is left from exchange spot (Coinbase,
+//! Binance fallback; no Chainlink feed since epoch 4), buys the side the book
+//! still underprices and, on paper, hedges it on Kalshi. Paper by default; a process of its own (own sockets,
 //! state, journal), sharing nothing with pkm or the trader.
 //!
 //! | Command | |
@@ -19,7 +20,6 @@ mod config;
 mod engine;
 mod live;
 mod model;
-mod rtds;
 mod summary;
 mod web;
 
@@ -38,7 +38,10 @@ use serde_json::Value;
 use crate::config::{Config, Mode};
 use crate::engine::{Action, Engine, NS, Persisted, WINDOW_S, WindowInfo};
 use crate::live::Exec;
-use crate::rtds::{RtdsStats, now_ns};
+/// Wall-clock nanoseconds.
+pub fn now_ns() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0)
+}
 use crate::summary::Summary;
 
 #[derive(Parser)]
@@ -77,7 +80,6 @@ struct App {
     poly: Mutex<Option<FeedHandle>>,
     kalshi: Mutex<Option<FeedHandle>>,
     spot: Mutex<Vec<FeedHandle>>,
-    rtds: Mutex<Option<Arc<RtdsStats>>>,
 }
 
 fn load_state(p: &Path) -> anyhow::Result<Persisted> {
@@ -171,20 +173,6 @@ impl App {
         live["poly_connected"] = self.poly.lock().as_ref().is_some_and(FeedHandle::connected).into();
         live["kalshi_connected"] = self.kalshi.lock().as_ref().map(FeedHandle::connected).into();
         live["spot_connected"] = self.spot.lock().iter().map(FeedHandle::connected).collect::<Vec<_>>().into();
-        live["rtds_connected"] = self
-            .rtds
-            .lock()
-            .as_ref()
-            .is_some_and(|r| r.connected.load(std::sync::atomic::Ordering::Relaxed))
-            .into();
-        if let Some(r) = self.rtds.lock().as_ref() {
-            use std::sync::atomic::Ordering::Relaxed;
-            live["rtds"] = serde_json::json!({
-                "problem": r.problem(), "ticks": r.ticks.load(Relaxed), "connects": r.connects.load(Relaxed),
-                "errors": r.errors.load(Relaxed), "dropped": r.dropped.load(Relaxed), "seq_gaps": r.seq_gaps.load(Relaxed),
-                "wrong_source": r.wrong_source.load(Relaxed),
-            });
-        }
         let mut out = self.summary.lock().snapshot(live, t);
         out["refit"] =
             std::fs::read_to_string(refit).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
@@ -201,6 +189,8 @@ impl App {
                 let mut touched: BTreeSet<usize> = BTreeSet::new();
                 // Assets whose Kalshi book changed (the Kalshi-lead rule's trigger).
                 let mut k_touched: BTreeSet<usize> = BTreeSet::new();
+                // Assets whose spot price (the model's price) changed.
+                let mut s_touched: BTreeSet<usize> = BTreeSet::new();
                 for f in buf.drain(..) {
                     match f {
                         Frame::Poly('p', text, t) => touched.extend(e.on_poly(&text, t).into_iter().map(|w| w.0)),
@@ -219,7 +209,7 @@ impl App {
                             if text.contains("pk_reconnect") {
                                 e.on_feed_event(venue, "reconnect", &text, t);
                             } else {
-                                e.on_spot_frame(venue, &text, t);
+                                s_touched.extend(e.on_spot_frame(venue, &text, t));
                             }
                         }
                         _ => {}
@@ -232,7 +222,9 @@ impl App {
                 for &i in &touched {
                     e.evaluate_kg(i, t, "book");
                 }
-                touched.into_iter().filter_map(|i| e.evaluate_now(i, t, "book")).collect::<Vec<_>>()
+                let mut acts: Vec<_> = s_touched.difference(&touched).filter_map(|&i| e.evaluate_now(i, t, "spot")).collect();
+                acts.extend(touched.into_iter().filter_map(|i| e.evaluate_now(i, t, "book")));
+                acts
             };
             self.dispatch(actions);
         }
@@ -402,7 +394,6 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         poly: Mutex::new(None),
         kalshi: Mutex::new(None),
         spot: Mutex::new(Vec::new()),
-        rtds: Mutex::new(None),
     });
     if let Some(addr) = cfg.ui_addr {
         let a = app.clone();
@@ -427,36 +418,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         }),
     );
     *app.poly.lock() = Some(poly.clone());
-    // Chainlink.
-    let a = app.clone();
-    let rtds_cfg = rtds::RtdsCfg {
-        url: cfg.rtds_url.clone(),
-        assets: cfg.assets.clone(),
-        clob: match (&cfg.poly_api_key, &cfg.poly_api_secret, &cfg.poly_api_passphrase) {
-            (Some(k), Some(s), Some(p)) => Some((k.clone(), s.clone(), p.clone())),
-            _ => None,
-        },
-        chainlink_key: cfg.chainlink_api_key.clone(),
-    };
-    let rtds = rtds::spawn(
-        rtds_cfg,
-        Arc::new(move |asset, sec, px, t, snapshot| {
-            let action = {
-                let mut e = a.engine.lock();
-                e.asset_index(asset).and_then(|i| {
-                    // History from a snapshot fills gaps but is not a fresh price.
-                    e.on_tick(i, sec, px, if snapshot { 0 } else { t });
-                    (!snapshot).then(|| e.evaluate_now(i, t, "chainlink")).flatten()
-                })
-            };
-            if let Some(act) = action {
-                a.dispatch(vec![act]);
-            }
-        }),
-    );
-
-    *app.rtds.lock() = Some(rtds.clone());
-    // Spot: Coinbase and Binance best bid/ask, recorded beside the model (no rule reads it).
+    // Spot: Coinbase and Binance best bid/ask, the model's price (epoch 4).
     let mut spot_feeds: Vec<FeedHandle> = Vec::new();
     if cfg.spot {
         for (venue, url, kind, ids) in [
@@ -536,7 +498,6 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     let mut step = tokio::time::interval(Duration::from_millis(100));
     step.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_status = 0i64;
-    let (mut rtds_connects, mut rtds_errors) = (0u64, 0u64);
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
@@ -555,31 +516,13 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             e.tick(t)
         };
         app.dispatch(actions);
-        {
-            use std::sync::atomic::Ordering::Relaxed;
-            let (c, er) = (rtds.connects.load(Relaxed), rtds.errors.load(Relaxed));
-            if er > rtds_errors || (c > rtds_connects && rtds_connects > 0) {
-                let mut e = app.engine.lock();
-                if er > rtds_errors {
-                    e.on_feed_event("chainlink", "error", &format!("errors {er}"), t);
-                }
-                if c > rtds_connects && rtds_connects > 0 {
-                    e.on_feed_event("chainlink", "reconnect", &format!("connects {c}"), t);
-                }
-            }
-            (rtds_connects, rtds_errors) = (c, er);
-        }
         if t - last_status >= 60 * NS {
             last_status = t;
             let mut e = app.engine.lock();
             e.prune(t / NS);
             e.status(t);
             drop(e);
-            tracing::info!(
-                rtds_connected = rtds.connected.load(std::sync::atomic::Ordering::Relaxed),
-                rtds_ticks = rtds.ticks.load(std::sync::atomic::Ordering::Relaxed),
-                "eg_alive"
-            );
+            tracing::info!("eg_alive");
         }
         app.flush();
     }
