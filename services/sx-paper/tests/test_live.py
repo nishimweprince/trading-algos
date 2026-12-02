@@ -747,3 +747,30 @@ def test_heartbeat_freshness_is_send_time_and_beats_overlap(tmp_path):
         assert 0 < sx.last_hb_ok <= max(started)
 
     asyncio.run(go())
+
+
+def test_timed_out_post_is_tracked_and_cancelled(tmp_path):
+    """A post that times out may still rest on SX: track it under its digest and cancel it."""
+    from sx_paper.live.sx_trade import PostResult as PR
+
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600, strategies="B")
+        cancelled = []
+
+        async def post(orders, on_sent=None):
+            return [PR(n.client_id, "0xdigest", "UNCONFIRMED ReadTimeout") for n in orders]
+
+        async def cancel(ids, on_sent=None):
+            cancelled.extend(ids)
+            return {
+                "cancelled": [],
+                "notCancelled": [{"orderId": i, "reason": "NOT_FOUND"} for i in ids],
+            }
+
+        sx.post, sx.cancel = post, cancel
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert cancelled == ["0xdigest"]
+        assert not e.orders and not e.unconfirmed
+
+    asyncio.run(go())

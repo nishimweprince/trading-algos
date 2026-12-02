@@ -317,6 +317,13 @@ class SxTrader:
         except SxError as e:
             self.stats["post_fail"] += len(orders)
             return [PostResult(n.client_id, None, str(e)) for n in orders]
+        except httpx.TransportError as e:
+            # Timed out / dropped: SX may still have placed the orders. Their ids are our
+            # EIP-712 digests (orderId == digest, checked by the smoke test), so the engine can
+            # track them as UNCONFIRMED and cancel them; NOT_FOUND then just drops them.
+            self.stats["post_fail"] += len(orders)
+            err = f"UNCONFIRMED {type(e).__name__}"
+            return [PostResult(n.client_id, dg, err) for n, dg in zip(orders, digests, strict=True)]
         self.lat_post = (self.lat_post + [(time.perf_counter() - t) * 1000])[-500:]
         res = d.get("data", {}).get("orders", [])
         out = []

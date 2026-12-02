@@ -130,6 +130,7 @@ class Engine:
         self.slot: dict[tuple, str] = {}  # (mh, x_one, strat) -> order id
         self.inflight: set[tuple] = set()
         self.past_orders: dict[str, Order] = {}  # dropped orders, for fills that arrive late
+        self.unconfirmed: set[str] = set()  # timed-out posts: cancel until SX confirms
         self.cooldown: dict[tuple, float] = {}  # slot -> no post before this time
         self.positions: dict[str, Position] = {p.id: p for p in ledger.positions() if not p.settled}
         self.settled_today: list[Position] = []
@@ -422,6 +423,27 @@ class Engine:
             )
             pr = res[0]
             self.counts["posts"] += 1
+            if pr.order_id and pr.error:  # post timed out: the order may be resting on SX
+                o = Order(
+                    pr.order_id,
+                    cid,
+                    r["marketHash"],
+                    key[1],
+                    strat,
+                    r["eventId"],
+                    q,
+                    stake,
+                    stake,
+                    now,
+                    None,
+                )
+                self.orders[o.id] = o
+                self.ledger.order(o, "UNCONFIRMED")
+                self.unconfirmed.add(o.id)
+                self.log("post_fail", f"{strat} {r['label']} {pr.error}: cancelling {o.id[:12]}")
+                self.cooldown[slot] = time.time() + 10.0
+                await self._cancel([o])
+                return
             if not pr.order_id:
                 self.cooldown[slot] = time.time() + 10.0  # e.g. BETTING_PAUSED after a goal
                 self.log("post_fail", f"{strat} {r['label']} q={q:.4f} ${stake}: {pr.error}")
@@ -478,6 +500,7 @@ class Engine:
 
     def _drop(self, o: Order, status: str) -> None:
         self.orders.pop(o.id, None)
+        self.unconfirmed.discard(o.id)
         self.past_orders[o.id] = o
         if len(self.past_orders) > 5000:
             self.past_orders.pop(next(iter(self.past_orders)))
@@ -722,7 +745,9 @@ class Engine:
                     self.dirty.setdefault(k, 0.0)
                 for o in list(self.orders.values()):
                     self.dirty.setdefault((o.mh, o.x_one), 0.0)
-                    if not o.cancel_pending and (o.mh, o.x_one) not in self.catalog.rows:
+                    if not o.cancel_pending and (
+                        o.id in self.unconfirmed or (o.mh, o.x_one) not in self.catalog.rows
+                    ):
                         asyncio.create_task(self._cancel([o]))
                 self.mark_closes(now)
             keys, self.dirty = self.dirty, {}
