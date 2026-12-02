@@ -56,7 +56,8 @@ class Params:
     replace_age_s: float = 3.0
     order_life_s: int = 3600
     hb_timeout_s: int = 15
-    hb_every_s: float = 2.5  # beats per staleness window (10 s): ~3 tries at 3 s timeout each
+    hb_every_s: float = 2.5  # a new beat every 2.5 s even while slow ones are in flight
+    hb_max_inflight: int = 5
     max_loop_lag_ms: float = 500.0
     strategies: str = "BC"
     preset: str = "standard"
@@ -737,12 +738,21 @@ class Engine:
                     p.close_mid = (top[0] + top[2]) / 2
                     self.ledger.fill(p)
 
+    async def _beat(self) -> None:
+        try:
+            await self.sx.heartbeat(self.p.hb_timeout_s)
+        except Exception as ex:
+            self.log("hb_fail", f"{type(ex).__name__}: {ex}")
+
     async def heartbeat_loop(self) -> None:
+        """Overlapping beats: one slow SX response must not delay the next beat. Health uses
+        the send time of the newest successful beat (stale after hb_timeout_s - 5 s)."""
+        inflight: set[asyncio.Task] = set()
         while True:
-            try:
-                await self.sx.heartbeat(self.p.hb_timeout_s)
-            except Exception as ex:
-                self.log("hb_fail", f"{type(ex).__name__}: {ex}")
+            if len(inflight) < self.p.hb_max_inflight:
+                t = asyncio.create_task(self._beat())
+                inflight.add(t)
+                t.add_done_callback(inflight.discard)
             await asyncio.sleep(self.p.hb_every_s)
 
     async def reconcile_fills_loop(self) -> None:

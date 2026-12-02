@@ -36,9 +36,10 @@ from ..units import ODDS_SCALE, USDC_SCALE
 
 BASE = "https://api.sx.bet"
 MAINNET_CHAIN = 4162
-# One slow heartbeat must not use up the health margin (stale at hb_timeout_s - 5 = 10 s):
-# give up after 3 s and let the next beat (every hb_every_s) try again.
-HB_HTTP_TIMEOUT_S = 3.0
+# SX's authenticated endpoints answer in 0.2-12 s at times (2026-12-02), so a beat may be slow
+# and still refresh the timer: beats overlap (engine), each may take up to 12 s, and the
+# freshness of a success is its SEND time (SX can only have refreshed after we sent it).
+HB_HTTP_TIMEOUT_S = 12.0
 
 ORDER_TYPES = [
     {"name": "marketHash", "type": "bytes32"},
@@ -352,20 +353,21 @@ class SxTrader:
         )
 
     async def heartbeat(self, timeout_s: int, http_timeout_s: float = HB_HTTP_TIMEOUT_S) -> dict:
+        t_sent = time.time()
         try:
             d = (
                 await self._req(
                     "POST",
                     "/heartbeat/v3",
                     json={"timeoutSeconds": timeout_s},
-                    timeout=httpx.Timeout(http_timeout_s, connect=min(http_timeout_s, 2.0)),
+                    timeout=httpx.Timeout(http_timeout_s, connect=min(http_timeout_s, 5.0)),
                 )
             )["data"]
         except Exception:
             self.stats["hb_fail"] += 1
             raise
         self.stats["hb"] += 1
-        self.last_hb_ok = time.time()
+        self.last_hb_ok = max(self.last_hb_ok, t_sent)
         self.hb_expires = d.get("expiresAt", "")
         return d
 

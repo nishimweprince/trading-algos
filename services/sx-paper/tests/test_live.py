@@ -724,3 +724,26 @@ def test_catalog_reuses_match_until_games_change(monkeypatch):
     assert c._map(m, g2, feeds.games_sig(g2))[1] is False  # PM added a market: rematch
     assert c._map({**m, "gameTime": 160}, g2, feeds.games_sig(g2))[1] is False  # moved game
     assert calls == ["0xm", "0xm", "0xm"]
+
+
+def test_heartbeat_freshness_is_send_time_and_beats_overlap(tmp_path):
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600, strategies="B", hb_every_s=0.01)
+        started = []
+
+        async def slow_hb(timeout_s):
+            t_sent = time.time()
+            started.append(t_sent)
+            await asyncio.sleep(0.05)
+            sx.last_hb_ok = max(sx.last_hb_ok, t_sent)
+
+        sx.last_hb_ok = 0.0
+        sx.heartbeat = slow_hb
+        task = asyncio.create_task(e.heartbeat_loop())
+        await asyncio.sleep(0.03)
+        assert len(started) >= 2  # a slow beat does not block the next one
+        await asyncio.sleep(0.1)
+        task.cancel()
+        assert 0 < sx.last_hb_ok <= max(started)
+
+    asyncio.run(go())
