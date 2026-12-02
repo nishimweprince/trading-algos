@@ -774,3 +774,18 @@ def test_timed_out_post_is_tracked_and_cancelled(tmp_path):
         assert not e.orders and not e.unconfirmed
 
     asyncio.run(go())
+
+
+def test_b_skips_games_without_sx_live_betting(tmp_path):
+    """SX answers BETTING_PAUSED to in-play orders when the market has liveEnabled False."""
+
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600, strategies="B")
+        e.catalog.rows[(MH, True)]["liveEnabled"] = False
+        q, _, why = e.target((MH, True), "B", time.time())
+        assert q is None and why == "not_live"
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert not e.orders and sx.stats["posts"] == 0
+
+    asyncio.run(go())

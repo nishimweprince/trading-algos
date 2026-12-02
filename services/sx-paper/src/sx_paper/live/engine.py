@@ -279,6 +279,8 @@ class Engine:
         inplay = now >= gt
         if strat == "B" and (not inplay or now > gt + self.p.b_max_inplay_h * 3600):
             return None, 0.0, "phase"
+        if strat == "B" and not r.get("liveEnabled", True):
+            return None, 0.0, "not_live"  # SX offers no in-play betting on this game"
         if strat == "C" and (
             inplay or gt - now < self.p.c_cutoff_s or gt - now > self.p.c_ahead_h * 3600
         ):

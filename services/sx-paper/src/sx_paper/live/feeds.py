@@ -163,6 +163,8 @@ class Catalog:
                                     "sportId": m.get("sportId"),
                                     "leagueId": lid,
                                     "gameTime": float(m["gameTime"]),
+                                    # SX refuses in-play orders (BETTING_PAUSED) when False
+                                    "liveEnabled": m.get("liveEnabled") is not False,
                                     "eventId": str(m.get("sportXeventId")),
                                     "teams": f"{m.get('teamOneName')} v {m.get('teamTwoName')}",
                                 }
