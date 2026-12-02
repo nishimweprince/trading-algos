@@ -62,6 +62,10 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
   <section><h2>Cumulative P&amp;L</h2><p class="muted" id="chart-note"></p><div class="chart" id="chart"></div></section>
   <section><h2>Recent decisions</h2><p class="muted" id="recent-note"></p><div id="recent"></div></section>
   <section><h2>Kalshi lead (the Polymarket US pattern)</h2><p class="muted" id="kg-note"></p><dl id="kg-kpi"></dl><div id="kg"></div><h3>Why windows did not trade, last 24 hours</h3><div id="kg-gates"></div></section>
+  <section><h2>Sizing rules and Kalshi hedge</h2><p class="muted" id="study-note"></p>
+    <p><label>Strategy <select id="study-strat"></select></label></p>
+    <h3>Sizing (Polymarket only)</h3><div id="study-size"></div>
+    <h3>Hedged on Kalshi: at the decision and at the fill</h3><p class="muted" id="study-lock"></p><div id="study-hedge"></div></section>
   <section><h2>Shadow rules</h2><p class="muted">The traded rule with one change each, registered in PREREG (epoch 3) before their results: edge9 needs 9¢ of edge, fav40 needs an ask of at least 0.40, sd11 uses an early sd multiplier of 1.1, spread10 needs a bid–ask spread of at most 10¢. Each fires once per coin-window and fills on paper 250 ms later like the traded rule. Never traded. t is clustered by window.</p><div id="shadows"></div></section>
   <section><h2>By coin</h2><div id="by-asset"></div></section>
   <section><h2>By seconds before the close</h2><div id="by-left"></div></section>
@@ -234,7 +238,8 @@ function render(s) {
   ]);
   const c = live.counters || {};
   const conn = (x) => x ? "connected" : x === false ? "disconnected" : "off";
-  $("feeds-note").textContent = `Chainlink ${conn(live.rtds_connected)} · Polymarket ${conn(live.poly_connected)} · Kalshi ${conn(live.kalshi_connected)}`
+  const rp = (live.rtds || {}).problem;
+  $("feeds-note").textContent = (rp ? `Chainlink: ${rp} · ` : "") + `Chainlink ${conn(live.rtds_connected)} · Polymarket ${conn(live.poly_connected)} · Kalshi ${conn(live.kalshi_connected)}`
     + (live.kalshi_filter ? " (filter on)" : " (filter off)");
   pairs("feeds", [
     ["Oldest tick", worst != null ? (worst / 1000).toFixed(1) + " s" : "—"],
@@ -285,6 +290,7 @@ function render(s) {
     { h: "Settled", v: (r) => String(r.n) }, { h: "Net per share", v: (r) => cents(r.net_c) },
     { h: "t", v: (r) => sg(r.t, 2) }, { h: "P&L", v: (r) => usd(r.pnl) },
   ], s.shadows || [], "No shadow entries yet."));
+  study(s.study || {});
   $("by-asset").replaceChildren(table(ROWS("Coin"), s.by_asset || [], "No settled positions yet."));
   $("by-left").replaceChildren(table(ROWS("Seconds left"), s.by_left || [], "No settled positions yet."));
   $("calibration").replaceChildren(table([
@@ -295,6 +301,41 @@ function render(s) {
     { h: "Last gate", v: (r) => GATE_NAMES[r.gate] || r.gate }, { h: "Windows", v: (r) => String(r.n) },
   ], s.gates_24h || [], "No windows closed yet."));
   tone();
+}
+
+const STRAT_NAMES = { endgame: "Endgame (traded rule)", edge9: "Shadow: edge ≥ 9¢", fav40: "Shadow: ask ≥ 0.40",
+  sd11: "Shadow: sd ×1.1 early", spread10: "Shadow: spread ≤ 10¢", kg: "Kalshi lead" };
+let studyPick = null;
+function study(st) {
+  const list = st.strats || [];
+  const sel = $("study-strat");
+  const names = list.map((x) => x.strat);
+  if (sel.options.length !== names.length || [...sel.options].some((o, i) => o.value !== names[i])) {
+    sel.replaceChildren(...names.map((n) => { const o = document.createElement("option"); o.value = n; o.textContent = STRAT_NAMES[n] || n; return o; }));
+    sel.onchange = () => { studyPick = sel.value; last && study(last.study || {}); };
+  }
+  if (studyPick && names.includes(studyPick)) sel.value = studyPick;
+  const cur = list.find((x) => x.strat === sel.value) || list[0] || { rules: [], lock: {} };
+  $("study-note").textContent = "Every decision of every strategy is also sized by the nine rules of the Polymarket US sizing study ($1,000 bankroll; Kelly rules capped at $50 a trade and $100 a window, the others at $20 and $50) and filled on paper against the same book 250 ms later, up to the strategy's limit. Each rule's size is then hedged on Kalshi's opposite side while each share still locks at least 1¢ after both fees. Counterfactual only: the strategies' own results above are unchanged. "
+    + (cur.strat ? `${STRAT_NAMES[cur.strat] || cur.strat}: ${cur.fills} filled, ${cur.settled} settled; Kalshi result known for ${cur.kalshi_known}, venues disagreed on ${cur.disagree}.` : "No study fills yet.");
+  const ret = (x) => x != null ? `${fx(100 * x, 1)}%` : "—";
+  const dd = (x) => x != null ? usd(-x) : "—";
+  $("study-size").replaceChildren(table([
+    { h: "Rule", v: (r) => r.rule }, { h: "Positions", v: (r) => String(r.n) }, { h: "Shares", v: (r) => fx(r.shares, 0) },
+    { h: "Risked", v: (r) => num(r.cost) ? fx(r.cost, 2) + " USD" : "—" }, { h: "P&L", v: (r) => usd(r.pnl) }, { h: "Return on risk", v: (r) => ret(r.ret) },
+    { h: "Max drawdown", v: (r) => dd(r.max_dd) }, { h: "P&L ÷ DD", v: (r) => fx(r.pnl_dd, 2) }, { h: "t", v: (r) => sg(r.t, 2) },
+  ], cur.rules || [], "No settled study positions yet."));
+  const L = cur.lock || {};
+  $("study-lock").textContent = L.n
+    ? `Flat size, ${L.n} fills: lock per share ${cents(L.dec_c)} at the decision (hedgeable on ${ret(L.dec_ok)}) vs ${cents(L.fill_c)} at the fill (hedgeable on ${ret(L.fill_ok)}). The decision-time hedge assumes the Kalshi order goes out with the Polymarket one; the fill-time hedge waits for the fill.`
+    : "";
+  $("study-hedge").replaceChildren(table([
+    { h: "Rule", v: (r) => r.rule },
+    { h: "Hedged (decision)", v: (r) => ret(r.dec && r.dec.hedged) }, { h: "P&L (decision)", v: (r) => usd(r.dec && r.dec.pnl) },
+    { h: "DD (decision)", v: (r) => dd(r.dec && r.dec.max_dd) }, { h: "t", v: (r) => sg(r.dec && r.dec.t, 2) },
+    { h: "Hedged (fill)", v: (r) => ret(r.fill && r.fill.hedged) }, { h: "P&L (fill)", v: (r) => usd(r.fill && r.fill.pnl) },
+    { h: "DD (fill)", v: (r) => dd(r.fill && r.fill.max_dd) }, { h: "t", v: (r) => sg(r.fill && r.fill.t, 2) },
+  ], cur.rules || [], "No settled study positions yet."));
 }
 
 let last = null;

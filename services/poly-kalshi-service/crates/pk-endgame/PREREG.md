@@ -127,6 +127,43 @@ optimistic or pessimistic; the fill rate is reported.
 
 **Not allowed before the read:** changing any value above or excluding coins.
 
+## Epoch 4: PolyBolt feed, sizing and Kalshi-hedge study (registered 2026-12-02, before deployment)
+
+**Why a new epoch.** Polymarket moved its Chainlink prices off the public RTDS
+socket on 2026-11-30 13:49Z; the endgame rule has made no decisions since. The
+feed is now PolyBolt (`wss://ws-live-v2.polymarket.com/ws`, CLOB API key plus a
+Chainlink Data Streams key), and the bot moves from Contabo (France) to a
+Dublin host. Different feed, different host: epoch 3 is closed as a baseline
+(endgame 173 settled, +1.87¢/share, t 0.64; spread10 +4.25¢, t 1.11).
+
+**Rules unchanged.** The endgame rule, the four shadow rules and `kg` keep every
+value above. KG-1 was read on 2026-12-02 at 1,132 settled: the 2 s exit lost
+1.03¢/share (t −5.3), **FAIL**. By the owner's choice `kg` keeps running
+unchanged, as data for the study below only; no new claim is made for it.
+
+**The study (new, counterfactual, never traded).** Every decision of every
+strategy is also sized by the nine pk-pmus rules (flat 10; tiers 10/20/30 at
+edge < 8 / 8–11 / ≥ 11¢; quarter, tenth, shrunk and near-side Kelly, calibrated
+Kelly; $5 flat; $5 × 1/2/3 by return per dollar), $1,000 bankroll, Kelly caps
+$50 a trade / $100 a window, the rest $20 / $50, filled on paper against the
+book 250 ms after the decision up to the strategy's limit. Each rule's fill is
+hedged on Kalshi's opposite side, level by level while each share locks ≥ 1¢
+after both fees (Kalshi 0.07·p(1 − p), rounded up to the cent), twice: on
+Kalshi's book **at the decision** and **at the fill**. The Kalshi leg settles on
+Kalshi's own result (Polymarket's when Kalshi has none).
+
+**Reads, once, after ≥ 150 settled endgame positions over ≥ 3 days:**
+1. Endgame rule (H1 as before): net ¢/share > 0, window-clustered t ≥ 2.
+2. Hedge: the flat size hedged at the **fill**, net ¢/share > 0 with t ≥ 2,
+   and its worst drawdown below the unhedged one. The decision-time hedge is
+   reported beside it but cannot pass alone: it assumes both orders go out at
+   once and only one may fill.
+3. Sizing: reported per rule (P&L, return on risk, worst drawdown, P&L ÷ DD);
+   descriptive only, no pass/fail.
+
+**Not allowed before the read:** changing any value above, excluding coins,
+or reading a hedge result per coin.
+
 ## The weekly re-fit
 
 `eg_refit.py` fits the sd multiplier per seconds-left band from the latest

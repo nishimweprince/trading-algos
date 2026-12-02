@@ -177,6 +177,14 @@ impl App {
             .as_ref()
             .is_some_and(|r| r.connected.load(std::sync::atomic::Ordering::Relaxed))
             .into();
+        if let Some(r) = self.rtds.lock().as_ref() {
+            use std::sync::atomic::Ordering::Relaxed;
+            live["rtds"] = serde_json::json!({
+                "problem": r.problem(), "ticks": r.ticks.load(Relaxed), "connects": r.connects.load(Relaxed),
+                "errors": r.errors.load(Relaxed), "dropped": r.dropped.load(Relaxed), "seq_gaps": r.seq_gaps.load(Relaxed),
+                "wrong_source": r.wrong_source.load(Relaxed),
+            });
+        }
         let mut out = self.summary.lock().snapshot(live, t);
         out["refit"] =
             std::fs::read_to_string(refit).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
@@ -297,7 +305,7 @@ impl App {
             let win = Window {
                 asset: w.asset.clone(),
                 open_unix: w.open,
-                kalshi_ticker: String::new(),
+                kalshi_ticker: w.kalshi_ticker.clone().unwrap_or_default(),
                 yes_token: w.up_token.clone(),
                 no_token: w.down_token.clone(),
                 condition_id: w.condition_id.clone(),
@@ -306,7 +314,13 @@ impl App {
             };
             match self.discovery.poly_outcome(&win).await {
                 Ok(Some(outcome)) => {
-                    let acts = self.engine.lock().on_resolved(&w.asset, w.open, outcome, now_ns());
+                    // Kalshi's result on the same window, for the hedge study's Kalshi leg.
+                    let kalshi = if win.kalshi_ticker.is_empty() {
+                        None
+                    } else {
+                        self.discovery.kalshi_outcome(&win).await.ok().flatten()
+                    };
+                    let acts = self.engine.lock().on_resolved(&w.asset, w.open, outcome, kalshi, now_ns());
                     self.dispatch(acts);
                 }
                 Ok(None) => {}
@@ -415,14 +429,24 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     *app.poly.lock() = Some(poly.clone());
     // Chainlink.
     let a = app.clone();
+    let rtds_cfg = rtds::RtdsCfg {
+        url: cfg.rtds_url.clone(),
+        assets: cfg.assets.clone(),
+        clob: match (&cfg.poly_api_key, &cfg.poly_api_secret, &cfg.poly_api_passphrase) {
+            (Some(k), Some(s), Some(p)) => Some((k.clone(), s.clone(), p.clone())),
+            _ => None,
+        },
+        chainlink_key: cfg.chainlink_api_key.clone(),
+    };
     let rtds = rtds::spawn(
-        cfg.rtds_url.clone(),
-        Arc::new(move |asset, sec, px, t| {
+        rtds_cfg,
+        Arc::new(move |asset, sec, px, t, snapshot| {
             let action = {
                 let mut e = a.engine.lock();
                 e.asset_index(asset).and_then(|i| {
-                    e.on_tick(i, sec, px, t);
-                    e.evaluate_now(i, t, "chainlink")
+                    // History from a snapshot fills gaps but is not a fresh price.
+                    e.on_tick(i, sec, px, if snapshot { 0 } else { t });
+                    (!snapshot).then(|| e.evaluate_now(i, t, "chainlink")).flatten()
                 })
             };
             if let Some(act) = action {

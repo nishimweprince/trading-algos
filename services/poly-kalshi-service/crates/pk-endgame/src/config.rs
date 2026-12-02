@@ -58,6 +58,8 @@ pub struct Config {
     pub kalshi_max_spread: f64,
     /// The Kalshi-lead rule (`kg`, the Polymarket US pattern), beside the endgame rule.
     pub kg: KgConfig,
+    /// The sizing and Kalshi-hedge study beside every strategy (epoch 4).
+    pub study: StudyConfig,
     pub kalshi_key_id: Option<String>,
     pub kalshi_key_path: Option<PathBuf>,
     pub kalshi_ws_url: String,
@@ -94,7 +96,14 @@ pub struct Config {
     pub host_tag: String,
     pub gamma_url: String,
     pub poly_ws_url: String,
+    /// PolyBolt (`wss://ws-live-v2.polymarket.com/ws`): Chainlink prices since 2026-11-30.
     pub rtds_url: String,
+    /// PolyBolt's auth: the CLOB API key set, and a Chainlink Data Streams key
+    /// for `provider: chainlink` (without it no Chainlink prices arrive).
+    pub poly_api_key: Option<String>,
+    pub poly_api_secret: Option<String>,
+    pub poly_api_passphrase: Option<String>,
+    pub chainlink_api_key: Option<String>,
     pub clob_url: String,
     // --- wallet (live only) ---
     pub private_key: Option<String>,
@@ -137,6 +146,22 @@ fn expand(p: &str) -> PathBuf {
         (Some(rest), Ok(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(p),
     }
+}
+
+/// The study (`engine::study`): the nine pk-pmus sizing rules and a Kalshi
+/// hedge per rule, priced at the decision and at the fill. Counterfactual only.
+#[derive(Clone, Debug)]
+pub struct StudyConfig {
+    pub on: bool,
+    pub caps: pk_core::hedge::SizeCaps,
+    /// Kalshi's taker fee rate: rate · C · p(1 − p), rounded up to the cent.
+    pub kalshi_fee_rate: f64,
+    /// A Kalshi level is taken only while each share still locks at least this.
+    pub hedge_min_lock: f64,
+    /// `kelly_c`: the gap to Kalshi's near side halves every this many ms of book age.
+    pub cons_age_half_ms: f64,
+    /// `kelly_cal`: pseudo-positions shrinking β toward `kelly_shrink`.
+    pub cal_prior_n: f64,
 }
 
 /// The Kalshi-lead rule: buy the Polymarket side `min_edge`..=`max_edge`
@@ -213,7 +238,7 @@ impl Config {
             max_tick_age_ms: e.int("PK_EG_MAX_TICK_AGE_MS", 3_000)?,
             max_entries_per_window: e.int("PK_EG_MAX_ENTRIES_PER_WINDOW", 1)? as usize,
             shares: e.num("PK_EG_SHARES", 10.0)?,
-            epoch: e.or("PK_EG_EPOCH", "3"),
+            epoch: e.or("PK_EG_EPOCH", "4"),
             kalshi_filter: match e.or("PK_EG_KALSHI_FILTER", "yes").to_lowercase().as_str() {
                 "yes" | "true" | "1" | "on" => true,
                 "no" | "false" | "0" | "off" => false,
@@ -246,6 +271,22 @@ impl Config {
                 },
                 max_open_cost_usd: e.num("PK_EG_KG_MAX_OPEN_COST_USD", 50.0)?,
             },
+            study: StudyConfig {
+                on: !matches!(e.or("PK_EG_STUDY", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
+                caps: pk_core::hedge::SizeCaps {
+                    bankroll_usd: e.num("PK_EG_BANKROLL_USD", 1_000.0)?,
+                    kelly_shrink: e.num("PK_EG_KELLY_SHRINK", 0.5)?,
+                    stake_usd: e.num("PK_EG_STAKE_USD", 5.0)?,
+                    trade_risk_frac: e.num("PK_EG_TRADE_RISK_FRAC", 0.02)?,
+                    window_risk_frac: e.num("PK_EG_WINDOW_RISK_FRAC", 0.05)?,
+                    kelly_trade_usd: e.num("PK_EG_KELLY_TRADE_USD", 50.0)?,
+                    kelly_window_usd: e.num("PK_EG_KELLY_WINDOW_USD", 100.0)?,
+                },
+                kalshi_fee_rate: e.num("PK_EG_KALSHI_FEE", 0.07)?,
+                hedge_min_lock: e.num("PK_EG_HEDGE_MIN_LOCK", 0.01)?,
+                cons_age_half_ms: e.num("PK_EG_CONS_AGE_HALF_MS", 10_000.0)?,
+                cal_prior_n: e.num("PK_EG_CAL_PRIOR_N", 20.0)?,
+            },
             kalshi_key_id: e.get("KALSHI_API_KEY_ID"),
             kalshi_key_path: e.get("KALSHI_PRIVATE_KEY_PATH").map(|p| expand(&p)),
             kalshi_ws_url: e.or("KALSHI_WS_URL", "wss://api.elections.kalshi.com/trade-api/ws/v2"),
@@ -275,7 +316,11 @@ impl Config {
             host_tag: e.or("PK_EG_HOST_TAG", ""),
             gamma_url: e.or("POLY_GAMMA_URL", "https://gamma-api.polymarket.com"),
             poly_ws_url: e.or("POLY_WS_URL", "wss://ws-subscriptions-clob.polymarket.com/ws/market"),
-            rtds_url: e.or("POLY_RTDS_URL", "wss://ws-live-data.polymarket.com"),
+            rtds_url: e.or("POLY_RTDS_URL", "wss://ws-live-v2.polymarket.com/ws"),
+            poly_api_key: e.get("POLY_API_KEY"),
+            poly_api_secret: e.get("POLY_API_SECRET"),
+            poly_api_passphrase: e.get("POLY_API_PASSPHRASE"),
+            chainlink_api_key: e.get("CHAINLINK_API_KEY"),
             clob_url: e.or("POLY_CLOB_URL", "https://clob.polymarket.com"),
             private_key: e.get("POLY_PRIVATE_KEY").or_else(|| {
                 e.get("POLY_PRIVATE_KEY_FILE")
@@ -303,6 +348,21 @@ impl Config {
             anyhow::ensure!(c.kg.exit_ms > 0 && c.kg.shares >= 5.0, "PK_EG_KG_EXIT_MS > 0 and PK_EG_KG_SHARES ≥ 5");
             anyhow::ensure!(c.kg.after_open_s >= 0 && c.kg.before_close_s >= 0 && c.kg.after_open_s + c.kg.before_close_s < 900,
                             "PK_EG_KG_AFTER_OPEN_S + PK_EG_KG_BEFORE_CLOSE_S must leave part of the window");
+        }
+        {
+            let s = &c.study;
+            anyhow::ensure!((0.0..1.0).contains(&s.kalshi_fee_rate), "PK_EG_KALSHI_FEE must be in [0, 1)");
+            anyhow::ensure!(s.hedge_min_lock >= 0.0 && s.cons_age_half_ms > 0.0 && s.cal_prior_n >= 0.0, "study knobs must be positive");
+            let k = &s.caps;
+            anyhow::ensure!(k.bankroll_usd > 0.0 && k.stake_usd > 0.0, "PK_EG_BANKROLL_USD and PK_EG_STAKE_USD must be positive");
+            anyhow::ensure!((0.0..=1.0).contains(&k.kelly_shrink), "PK_EG_KELLY_SHRINK must be in [0, 1]");
+            anyhow::ensure!(k.trade_risk_frac > 0.0 && k.window_risk_frac >= k.trade_risk_frac, "need 0 < TRADE_RISK_FRAC ≤ WINDOW_RISK_FRAC");
+            anyhow::ensure!(k.kelly_trade_usd > 0.0 && k.kelly_window_usd >= k.kelly_trade_usd, "need 0 < KELLY_TRADE_USD ≤ KELLY_WINDOW_USD");
+        }
+        {
+            let creds = [&c.poly_api_key, &c.poly_api_secret, &c.poly_api_passphrase];
+            let n = creds.iter().filter(|x| x.is_some()).count();
+            anyhow::ensure!(n == 0 || n == 3, "POLY_API_KEY, POLY_API_SECRET and POLY_API_PASSPHRASE go together");
         }
         anyhow::ensure!(c.sd_mult_early > 0.0 && c.sd_mult_from_s >= 0, "PK_EG_SD_MULT_* must be positive");
         anyhow::ensure!(
@@ -374,6 +434,11 @@ mod tests {
         assert_eq!((c.max_px, c.max_edge, c.min_open_ticks, c.sd_mult_early), (0.70, 0.12, 45, 1.5));
         assert_eq!(c.assets.len(), 7);
         assert_eq!(c.entry_from_s, 60);
+        assert!(c.study.on);
+        assert_eq!((c.study.kalshi_fee_rate, c.study.hedge_min_lock), (0.07, 0.01));
+        assert_eq!((c.study.caps.kelly_trade_usd, c.study.caps.kelly_window_usd, c.study.caps.bankroll_usd), (50.0, 100.0, 1_000.0));
+        assert_eq!(c.rtds_url, "wss://ws-live-v2.polymarket.com/ws");
+        assert!(Config::from_vars(vars(&[("PK_EG_KALSHI_FILTER", "no"), ("POLY_API_KEY", "k")])).is_err());
     }
 
     #[test]

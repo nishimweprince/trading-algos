@@ -27,6 +27,7 @@
 //! | `eg_feed` | a feed dropped, went silent or reconnected |
 //! | `kg_*` | the Kalshi-lead rule (the Polymarket US pattern), see `kgap` |
 //! | `eg_shadow_decision`, `eg_shadow_fill`, `eg_shadow_no_fill`, `eg_shadow_settle` | a shadow rule ([`SHADOWS`]): its own entry, paper fill and P&L, never traded |
+//! | `st_fill`, `st_settle` | the sizing and Kalshi-hedge study of every strategy's decisions, see `study` |
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -41,7 +42,9 @@ use crate::config::{Config, Mode};
 use crate::model::{Series, fair, fair_from};
 
 mod kgap;
+mod study;
 pub use kgap::KgPos;
+pub use study::StudyPos;
 
 pub const NS: i64 = 1_000_000_000;
 pub const WINDOW_S: i64 = 900;
@@ -297,6 +300,12 @@ pub struct Persisted {
     pub kg: Vec<KgPos>,
     #[serde(default)]
     pub next_kg_id: u64,
+    /// The sizing and hedge study's open positions (every strategy).
+    #[serde(default)]
+    pub study: Vec<StudyPos>,
+    /// Per strategy: the fit behind `kelly_cal`.
+    #[serde(default)]
+    pub study_cal: BTreeMap<String, pk_core::hedge::Cal>,
 }
 
 pub struct Engine {
@@ -318,6 +327,9 @@ pub struct Engine {
     spot: Vec<[Spot; 2]>,
     pending: Vec<Order>,
     kg_pending: Vec<kgap::KgOrder>,
+    study_pending: Vec<study::StudyOrder>,
+    /// Dollars each (strategy, window open, rule) has used toward its window cap.
+    study_used: HashMap<(&'static str, i64, &'static str), f64>,
     inflight: HashMap<u64, Order>,
     pub p: Persisted,
     killed: bool,
@@ -389,6 +401,8 @@ impl Engine {
             spot: (0..n).map(|_| [Spot::default(), Spot::default()]).collect(),
             pending: Vec::new(),
             kg_pending: Vec::new(),
+            study_pending: Vec::new(),
+            study_used: HashMap::new(),
             inflight: HashMap::new(),
             p: persisted,
             killed: false,
@@ -735,6 +749,7 @@ impl Engine {
                 self.paper_fill(o, t_ns);
             }
         }
+        self.study_tick(t_ns);
         actions
     }
 
@@ -950,6 +965,7 @@ impl Engine {
                 "mode": if live { "live" } else { "paper" },
             }),
         );
+        self.study_open("endgame", id, i, open, up, limit, p, ask + fee, shares, t_ns);
         let order = Order {
             id,
             asset: i,
@@ -1038,6 +1054,7 @@ impl Engine {
                        "ask": ask, "bid": bid, "fee": r6(fee), "edge": r6(edge), "limit": r4(limit), "shares": shares,
                        "instant_shares": r4(instant.0), "epoch": self.cfg.epoch}),
             );
+            self.study_open(r.name, sid, i, open, up, limit, p, ask + fee, shares, t_ns);
             self.pending.push(Order {
                 id: sid,
                 asset: i,
@@ -1197,8 +1214,9 @@ impl Engine {
             .collect()
     }
 
-    /// Polymarket resolved a window (`"yes"` = Up).
-    pub fn on_resolved(&mut self, asset: &str, open: i64, outcome: &str, t_ns: i64) -> Vec<Action> {
+    /// Polymarket resolved a window (`"yes"` = Up); `kalshi` is Kalshi's result
+    /// on the same window when it has one (the hedge study's Kalshi leg).
+    pub fn on_resolved(&mut self, asset: &str, open: i64, outcome: &str, kalshi: Option<&str>, t_ns: i64) -> Vec<Action> {
         let Some(i) = self.asset_index(asset) else { return Vec::new() };
         let ws = self.wstate.entry((i, open)).or_default();
         if ws.resolved {
@@ -1223,6 +1241,7 @@ impl Engine {
             settled.push(p.clone());
         }
         self.kg_resolved(asset, open, outcome, t_ns);
+        self.study_resolved(asset, open, outcome, kalshi, t_ns);
         let (done, keep): (Vec<ShadowPos>, Vec<ShadowPos>) =
             std::mem::take(&mut self.p.shadows).into_iter().partition(|p| p.asset == asset && p.open == open);
         self.p.shadows = keep;
@@ -1339,6 +1358,7 @@ impl Engine {
             self.dirty = true;
         }
         self.kg_prune(now_s);
+        self.study_prune(now_s);
         let n = self.p.shadows.len();
         self.p.shadows.retain(|p| p.open + WINDOW_S + RESOLVE_FOR_S + 600 >= now_s);
         if self.p.shadows.len() != n {
@@ -1504,6 +1524,69 @@ mod tests {
     }
 
     #[test]
+    fn the_study_sizes_every_rule_and_hedges_at_the_decision_and_at_the_fill() {
+        let mut e = engine();
+        let close = OPEN + WINDOW_S;
+        let now = close - 20;
+        feed(&mut e, now, close - 60);
+        e.on_poly(&book_frame("UP", 0.80, 0.82, 100.0), now * NS);
+        e.on_poly(&book_frame("DN", 0.17, 0.19, 100.0), now * NS);
+        // At the decision Kalshi's No costs 0.10 (Yes bid 0.90): an Up share locks ~6.7¢.
+        e.on_kalshi(&kalshi_frame(0.90, 0.92), now * NS);
+        e.tick((OPEN + 5) * NS);
+        e.tick(now * NS);
+        assert!(e.take_records().iter().any(|r| r["type"] == "eg_decision"));
+        // By the fill Kalshi has moved: No costs 0.16, which locks under 1¢.
+        e.on_kalshi(&kalshi_frame(0.84, 0.86), now * NS + 200_000_000);
+        e.tick(now * NS + 300_000_000);
+        let recs = e.take_records();
+        // The shadow rules fire on the same window: each has its own study fill.
+        assert!(recs.iter().filter(|r| r["type"] == "st_fill").count() > 1);
+        let st = recs.iter().find(|r| r["type"] == "st_fill" && r["strat"] == "endgame").expect("a study fill");
+        let flat = &st["rules"]["flat"];
+        assert_eq!(flat["shares"].as_f64().unwrap(), 10.0);
+        assert_eq!(flat["dec"]["got"].as_f64().unwrap(), 10.0);
+        assert!(flat["dec_lock"].as_f64().unwrap() > 0.05);
+        assert_eq!(flat["fill"]["got"].as_f64().unwrap(), 0.0);
+        assert!(flat["fill_lock"].is_null());
+        // Kelly rules: the $50 trade cap at ~0.827 all-in → ~60 shares, within the 100 offered.
+        let c = st["c"].as_f64().unwrap();
+        let kq = &st["rules"]["kelly_q"];
+        assert!((kq["shares"].as_f64().unwrap() - 50.0 / c).abs() < 1e-3, "{kq}");
+        assert!(kq["target"].as_f64().unwrap() > 200.0);
+        // $5 flat stake → ~6 shares.
+        assert!((st["rules"]["usd_flat"]["shares"].as_f64().unwrap() - 5.0 / c).abs() < 1e-3);
+        assert!(e.p.study.iter().any(|p| p.strat == "endgame"));
+        // The traded fill is untouched by the study.
+        assert_eq!(recs.iter().find(|r| r["type"] == "eg_fill").unwrap()["shares"].as_f64().unwrap(), 10.0);
+        // Both venues say Up: the Polymarket leg wins, the Kalshi leg loses its cost.
+        e.on_resolved("BTC", OPEN, "yes", Some("yes"), (close + 30) * NS);
+        let recs = e.take_records();
+        let s = recs.iter().find(|r| r["type"] == "st_settle" && r["strat"] == "endgame").expect("a study settle");
+        assert_eq!(s["kalshi_outcome"], "yes");
+        let flat = &s["rules"]["flat"];
+        let pnl = flat["pnl"].as_f64().unwrap();
+        let k_cost = flat["dec"]["k_cost"].as_f64().unwrap();
+        assert!((flat["dec"]["pnl"].as_f64().unwrap() - (pnl - k_cost)).abs() < 1e-3);
+        assert!(k_cost > 1.0 && k_cost < 1.1); // 10 × 0.10 + a cent of fee
+        assert!((flat["fill"]["pnl"].as_f64().unwrap() - pnl).abs() < 1e-9); // nothing hedged at the fill
+        assert!(e.p.study.is_empty());
+        assert_eq!(e.p.study_cal["endgame"].n, 1);
+    }
+
+    #[test]
+    fn the_study_can_be_turned_off() {
+        let mut e = Engine::new(cfg_with(&[("PK_EG_STUDY", "no")]), Persisted::default());
+        e.set_window(window(), OPEN * NS);
+        let now = setup(&mut e, (0.80, 0.82), (0.17, 0.19));
+        e.tick(now * NS);
+        e.tick(now * NS + 300_000_000);
+        let recs = e.take_records();
+        assert!(recs.iter().any(|r| r["type"] == "eg_fill"));
+        assert!(!recs.iter().any(|r| r["type"] == "st_fill"));
+    }
+
+    #[test]
     fn settles_on_polymarket_and_measures_agreement() {
         let mut e = engine();
         let close = OPEN + WINDOW_S;
@@ -1522,7 +1605,7 @@ mod tests {
         let c = recs.iter().find(|r| r["type"] == "eg_close").expect("close");
         assert_eq!(c["ours"], "yes");
         assert_eq!(e.to_resolve(close + 30).len(), 1);
-        let acts = e.on_resolved("BTC", OPEN, "yes", (close + 30) * NS);
+        let acts = e.on_resolved("BTC", OPEN, "yes", None, (close + 30) * NS);
         assert!(acts.is_empty()); // paper never redeems
         let recs = e.take_records();
         let s = recs.iter().find(|r| r["type"] == "eg_settle").unwrap();
@@ -1591,7 +1674,7 @@ mod tests {
             redeemed: false, redeem_tries: 0, epoch: "2".into(),
         });
         let t = (close + 30) * NS;
-        e.on_resolved("BTC", OPEN, "no", t);
+        e.on_resolved("BTC", OPEN, "no", None, t);
         assert!(e.halted(t));
         e.ack(t);
         assert!(!e.halted(t));
@@ -1624,7 +1707,7 @@ mod tests {
         for t in now + 1..close + 5 {
             e.on_tick(0, t, 100.3, t * NS);
         }
-        let acts = e.on_resolved("BTC", OPEN, "yes", (close + 30) * NS);
+        let acts = e.on_resolved("BTC", OPEN, "yes", None, (close + 30) * NS);
         assert_eq!(acts, vec![Action::Redeem { condition_id: "0xC".into() }]);
         assert_eq!(e.redeem_due(), vec!["0xC".to_string()]);
         e.on_redeemed("0xC", Ok("0xtx".into()), (close + 40) * NS);
@@ -1657,7 +1740,7 @@ mod tests {
         e.tick(now * NS);
         let d = fired(&mut e).expect("fires in the band");
         assert_eq!(d["side"], "up");
-        assert_eq!(d["epoch"], "3");
+        assert_eq!(d["epoch"], "4");
         assert_eq!(d["trigger"], "tick");
     }
 
@@ -1767,7 +1850,7 @@ mod tests {
             redeemed: false, redeem_tries: 0, epoch: "3".into(),
         });
         let t = (close + 30) * NS;
-        e.on_resolved("BTC", OPEN, "no", t);
+        e.on_resolved("BTC", OPEN, "no", None, t);
         assert!(!e.halted(t));
         let h = e.take_records().into_iter().find(|r| r["type"] == "eg_halt").unwrap();
         assert_eq!(h["record_only"], true);
@@ -1838,7 +1921,7 @@ mod tests {
         // Once per window.
         e.tick(now * NS + 400_000_000);
         assert!(!e.take_records().iter().any(|r| r["type"] == "eg_shadow_decision"));
-        e.on_resolved("BTC", OPEN, "yes", (close + 30) * NS);
+        e.on_resolved("BTC", OPEN, "yes", None, (close + 30) * NS);
         let recs = e.take_records();
         let settles: Vec<&Value> = recs.iter().filter(|r| r["type"] == "eg_shadow_settle").collect();
         assert_eq!(settles.len(), 2);
@@ -1914,7 +1997,7 @@ mod tests {
         e.evaluate_kg(0, fill_t + 11 * NS, "kalshi");
         assert!(kinds(&e.take_records(), "kg_decision").is_empty());
         // Down wins: the 2 s sale keeps its profit, holding loses the stake.
-        e.on_resolved("BTC", OPEN, "no", (OPEN + WINDOW_S + 30) * NS);
+        e.on_resolved("BTC", OPEN, "no", None, (OPEN + WINDOW_S + 30) * NS);
         let st = kinds(&e.take_records(), "kg_settle");
         let cost = 10.0 * 0.53 + 10.0 * 0.05 * 0.53 * 0.47;
         let want = 10.0 * 0.58 - 10.0 * 0.05 * 0.58 * 0.42 - cost;

@@ -60,8 +60,15 @@ the data trustworthy:
 
 ## Feeds
 
-- **Chainlink**: Polymarket's public RTDS socket (`crypto_prices_chainlink`),
-  one tick per coin per second, stamped on whole seconds. No credentials.
+- **Chainlink**: Polymarket's PolyBolt socket (`wss://ws-live-v2.polymarket.com/ws`,
+  channel `price.crypto`, `provider: chainlink`), one tick per coin per second,
+  stamped on whole seconds. It needs `POLY_API_KEY` / `POLY_API_SECRET` /
+  `POLY_API_PASSPHRASE` (the CLOB API key set) and `CHAINLINK_API_KEY` (a
+  Chainlink Data Streams key from app.chain.link). Without them the socket
+  answers `auth_required` / `chainlink_key_required`, the page shows why, and
+  no Chainlink-based decisions are made. Only `source: chainlink` prices are
+  used (PolyBolt falls back silently to Pyth or Binance otherwise). The old
+  public RTDS topic stopped on 2026-11-30 13:49Z.
 - **Books**: the CLOB market channel, through `pk-feeds`.
 - **Kalshi**: the authenticated `orderbook_delta` channel (read-only key,
   `pk-feeds`' Kalshi socket with sequence-gap resync) on each window's
@@ -174,6 +181,29 @@ fire once per coin-window, fill on paper 250 ms later, and settle on
 Polymarket (`eg_shadow_decision`, `eg_shadow_fill` / `eg_shadow_no_fill`,
 `eg_shadow_settle`), never traded and never in open cost, P&L or halts. The
 page's "Shadow rules" table sets each beside the traded rule.
+
+## Sizing and Kalshi-hedge study (epoch 4, PREREG)
+
+Beside every strategy (endgame, the four shadows, `kg`), never traded:
+
+- **Sizing.** The nine rules of the Polymarket US sizing study (`pk_core::hedge`):
+  `flat`, `tiers`, `kelly_q` (¼), `kelly_t` (1/10), `kelly_s` (⅛, shrunk 0.5),
+  `kelly_c` (Kalshi's near side, the gap halving per 10 s of book age),
+  `kelly_cal` (β fit on this strategy's settled positions), `usd_flat` ($5),
+  `usd_tiers` ($5 × 1/2/3). Bankroll $1,000; Kelly caps $50 a trade / $100 a
+  window, the rest 2% / 5%. Each size walks the Polymarket book at the paper
+  fill (250 ms) up to the strategy's limit.
+- **Kalshi hedge.** Each rule's fill bought on Kalshi's opposite side (an Up
+  position takes Yes bids as No at 1 − bid) while each share locks ≥ 1¢ after
+  both fees, priced on Kalshi's book **at the decision** and **at the fill**.
+  The Kalshi leg settles on Kalshi's own result (`kalshi_outcome`).
+- **Journal:** `st_fill` (both Kalshi books, each rule's fill and both
+  hedges with their lock per share) and `st_settle` (each rule's P&L
+  unhedged and hedged both ways). Page section "Sizing rules and Kalshi
+  hedge", one strategy at a time.
+- `PK_EG_STUDY=no` turns it off; knobs `PK_EG_BANKROLL_USD`, `PK_EG_KELLY_*`,
+  `PK_EG_STAKE_USD`, `PK_EG_*_RISK_FRAC`, `PK_EG_KALSHI_FEE`,
+  `PK_EG_HEDGE_MIN_LOCK`, `PK_EG_CONS_AGE_HALF_MS`, `PK_EG_CAL_PRIOR_N`.
 
 ## Kalshi-lead rule (`kg`, PREREG KG-1)
 

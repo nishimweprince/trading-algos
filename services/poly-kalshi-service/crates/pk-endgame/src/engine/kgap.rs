@@ -187,6 +187,7 @@ impl Engine {
                    "limit": r4(limit), "shares": shares, "book_age_ms": book_age_ms, "poly_silence_ms": poly_silence_ms,
                    "instant_shares": r4(instant.0), "instant_usd": r4(instant.1), "epoch": self.cfg.epoch, "mode": "paper"}),
         );
+        self.study_open("kg", id, i, open, up, limit, fair, ask + fee, shares, t_ns);
         self.kg_pending.push(KgOrder {
             id,
             asset: i,

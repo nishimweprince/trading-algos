@@ -49,6 +49,14 @@ pub struct Summary {
     kg_settles: Vec<Value>,
     windows: u64,
     first_ns: Option<i64>,
+    /// The sizing and hedge study: strategy → its fills and settles.
+    study: BTreeMap<String, StudyTally>,
+}
+
+#[derive(Default)]
+struct StudyTally {
+    fills: Vec<Value>,
+    settles: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -100,6 +108,18 @@ fn clustered(rows: &[Row]) -> Value {
     let t = if windows >= 20 && se > 0.0 { mean / se } else { f64::NAN };
     json!({"n": rows.len(), "windows": windows, "net_c": round(100.0 * mean, 2), "se_c": round(100.0 * se, 2),
            "t": round(t, 2), "pnl": round(pnl, 2)})
+}
+
+/// At most 400 points, keeping the last.
+fn thin(pts: Vec<Value>) -> Vec<Value> {
+    if pts.len() <= 400 {
+        return pts;
+    }
+    let step = pts.len().div_ceil(400);
+    let last = pts.last().cloned();
+    let mut v: Vec<Value> = pts.into_iter().step_by(step).collect();
+    v.extend(last);
+    v
 }
 
 /// Within US trading hours (13:30–20:00 UTC, weekdays).
@@ -169,6 +189,11 @@ impl Summary {
                 }
             }
             "eg_halt" => self.halts.push(r.clone()),
+            "st_fill" | "st_settle" if mine => {
+                let strat = r.get("strat").and_then(Value::as_str).unwrap_or("?").to_owned();
+                let t = self.study.entry(strat).or_default();
+                if kind == "st_fill" { t.fills.push(r.clone()) } else { t.settles.push(r.clone()) }
+            }
             "kg_decision" if mine => self.kg_decisions.push(r.clone()),
             "kg_fill" if mine => self.kg_fills += 1,
             "kg_no_fill" if mine => self.kg_no_fills += 1,
@@ -293,6 +318,101 @@ impl Summary {
             "read": {"need": KG_NEED, "have": n, "need_t": KG_T, "t": traded["t"], "net_c": traded["net_c"], "verdict": verdict},
             "gates_24h": gates.iter().map(|(g, c)| json!({"gate": g, "n": c})).collect::<Vec<_>>(),
         })
+    }
+
+    /// The sizing and Kalshi-hedge study, per strategy: each rule's P&L unhedged,
+    /// hedged at the decision and hedged at the fill (return on risk, worst
+    /// drawdown, t clustered by window), the decision-vs-fill lock of the flat
+    /// size, and each rule's cumulative P&L for the chart.
+    fn study_table(&self) -> Value {
+        let order = ["endgame", "edge9", "fav40", "sd11", "spread10", "kg"];
+        let mut strats: Vec<&String> = self.study.keys().collect();
+        strats.sort_by_key(|k| order.iter().position(|o| o == k).unwrap_or(order.len()));
+        let mut out = Vec::new();
+        let mut series = serde_json::Map::new();
+        for strat in strats {
+            let t = &self.study[strat];
+            let mut settles: Vec<&Value> = t.settles.iter().collect();
+            settles.sort_by_key(|s| i(s, "t_ns"));
+            let key = |s: &Value| (s["asset"].as_str().unwrap_or_default().to_owned(), i(s, "open"));
+            // (rows, cost, max drawdown, cumulative series) of one P&L variant of one rule.
+            let stat = |rule: &str, pnl_of: &dyn Fn(&Value) -> Option<f64>| {
+                let (mut rows, mut cost, mut cum, mut peak, mut dd) = (Vec::new(), 0.0, 0.0, 0.0f64, 0.0f64);
+                let mut pts = Vec::new();
+                for s in &settles {
+                    let r = &s["rules"][rule];
+                    let (Some(sh), Some(pnl)) = (r["shares"].as_f64(), pnl_of(r)) else { continue };
+                    cost += f(r, "cost");
+                    cum += pnl;
+                    peak = peak.max(cum);
+                    dd = dd.max(peak - cum);
+                    rows.push(Row { key: key(s), shares: sh, pnl });
+                    pts.push(json!([i(s, "t_ns") / 1_000_000, round(cum, 2)]));
+                }
+                (rows, cost, dd, pts)
+            };
+            let summarize = |rows: &[Row], cost: f64, dd: f64| {
+                let mut v = clustered(rows);
+                let pnl: f64 = rows.iter().map(|r| r.pnl).sum();
+                v["shares"] = round(rows.iter().map(|r| r.shares).sum(), 1);
+                v["cost"] = round(cost, 2);
+                v["ret"] = if cost > 0.0 { round(pnl / cost, 4) } else { Value::Null };
+                v["max_dd"] = round(dd, 2);
+                v["pnl_dd"] = if dd > 0.0 { round(pnl / dd, 2) } else { Value::Null };
+                v
+            };
+            let mut rules = Vec::new();
+            let mut ser = serde_json::Map::new();
+            for rule in pk_core::hedge::RULES {
+                let (rows, cost, dd, pts) = stat(rule, &|r| r["pnl"].as_f64());
+                if rows.is_empty() {
+                    continue;
+                }
+                let mut v = summarize(&rows, cost, dd);
+                v["rule"] = rule.into();
+                for leg in ["dec", "fill"] {
+                    let (rows, _, dd, _) = stat(rule, &|r| r[leg]["pnl"].as_f64().or_else(|| r["pnl"].as_f64()));
+                    let mut h = summarize(&rows, cost, dd);
+                    let (got, want): (f64, f64) = settles
+                        .iter()
+                        .map(|s| &s["rules"][rule])
+                        .filter(|r| r["shares"].as_f64().is_some())
+                        .map(|r| (r[leg]["got"].as_f64().unwrap_or(0.0), f(r, "shares")))
+                        .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+                    h["hedged"] = if want > 0.0 { round(got / want, 3) } else { Value::Null };
+                    v[leg] = h;
+                }
+                ser.insert(rule.into(), thin(pts).into());
+                rules.push(v);
+            }
+            // The flat size's lock per share, at the decision and at the fill.
+            let locks: Vec<(f64, f64)> = t
+                .fills
+                .iter()
+                .filter(|x| x["filled"].as_bool() == Some(true))
+                .map(|x| (f(&x["rules"]["flat"], "dec_lock"), f(&x["rules"]["flat"], "fill_lock")))
+                .collect();
+            let mean = |v: Vec<f64>| if v.is_empty() { Value::Null } else { round(100.0 * v.iter().sum::<f64>() / v.len() as f64, 2) };
+            let n = locks.len();
+            let pct = |k: usize| if n > 0 { round(k as f64 / n as f64, 3) } else { Value::Null };
+            let lock = json!({
+                "n": n,
+                "dec_c": mean(locks.iter().map(|l| l.0).filter(|x| x.is_finite()).collect()),
+                "fill_c": mean(locks.iter().map(|l| l.1).filter(|x| x.is_finite()).collect()),
+                "dec_ok": pct(locks.iter().filter(|l| l.0.is_finite()).count()),
+                "fill_ok": pct(locks.iter().filter(|l| l.1.is_finite()).count()),
+            });
+            let kalshi_known = settles.iter().filter(|s| s["kalshi_outcome"].is_string()).count();
+            let disagree = settles
+                .iter()
+                .filter(|s| s["kalshi_outcome"].as_str().is_some_and(|k| Some(k) != s["outcome"].as_str()))
+                .count();
+            out.push(json!({"strat": strat, "fills": t.fills.iter().filter(|x| x["filled"].as_bool() == Some(true)).count(),
+                            "settled": settles.len(), "kalshi_known": kalshi_known, "disagree": disagree,
+                            "lock": lock, "rules": rules}));
+            series.insert(strat.clone(), ser.into());
+        }
+        json!({"strats": out, "series": series})
     }
 
     /// The page's data. `live` is the engine's status at this instant.
@@ -463,6 +583,7 @@ impl Summary {
             "halts": self.halts,
             "shadows": self.shadow_table(),
             "kg": self.kg_table(now_s),
+            "study": self.study_table(),
         })
     }
 }
@@ -473,6 +594,40 @@ mod tests {
 
     fn settle(id: u64, asset: &str, open: i64, pnl: f64, won: bool, t_ns: i64) -> Value {
         json!({"type": "eg_settle", "id": id, "asset": asset, "open": open, "shares": 10.0, "pnl": pnl, "won": won, "t_ns": t_ns})
+    }
+
+    #[test]
+    fn study_table_scores_rules_hedges_and_locks() {
+        let mut s = Summary { epoch: "4".into(), ..Summary::default() };
+        // Three windows: +4, −8.27, +4 on the flat rule; hedged at the decision each locks +0.6.
+        for (k, (won, pnl)) in [(true, 4.0), (false, -8.27), (true, 4.0)].into_iter().enumerate() {
+            let open = 1_800_000_000 + 900 * k as i64;
+            s.ingest(&json!({"type": "st_fill", "epoch": "4", "strat": "endgame", "filled": true, "t_ns": k,
+                             "rules": {"flat": {"dec_lock": 0.06, "fill_lock": null}}}));
+            s.ingest(&json!({"type": "st_settle", "epoch": "4", "strat": "endgame", "asset": "BTC", "open": open,
+                             "outcome": if won { "yes" } else { "no" }, "kalshi_outcome": if won { "yes" } else { "no" },
+                             "t_ns": 10 + k as i64,
+                             "rules": {"flat": {"shares": 10.0, "cost": 8.27, "pnl": pnl,
+                                                "dec": {"got": 10.0, "k_cost": 1.13, "pnl": 0.6}, "fill": null}}}));
+        }
+        // Another epoch's records are not counted.
+        s.ingest(&json!({"type": "st_settle", "epoch": "3", "strat": "endgame", "rules": {}}));
+        let t = s.study_table();
+        let e = &t["strats"][0];
+        assert_eq!(e["strat"], "endgame");
+        assert_eq!((e["fills"].as_u64(), e["settled"].as_u64(), e["disagree"].as_u64()), (Some(3), Some(3), Some(0)));
+        let flat = &e["rules"][0];
+        assert_eq!(flat["rule"], "flat");
+        assert_eq!(flat["pnl"].as_f64().unwrap(), -0.27);
+        assert_eq!(flat["max_dd"].as_f64().unwrap(), 8.27);
+        assert_eq!(flat["dec"]["pnl"].as_f64().unwrap(), 1.8);
+        assert_eq!(flat["dec"]["max_dd"].as_f64().unwrap(), 0.0);
+        assert_eq!(flat["dec"]["hedged"].as_f64().unwrap(), 1.0);
+        // No Kalshi book at the fill: scored unhedged, 0% hedged.
+        assert_eq!(flat["fill"]["pnl"].as_f64().unwrap(), -0.27);
+        assert_eq!(flat["fill"]["hedged"].as_f64().unwrap(), 0.0);
+        assert_eq!((e["lock"]["dec_c"].as_f64(), e["lock"]["fill_ok"].as_f64()), (Some(6.0), Some(0.0)));
+        assert_eq!(t["series"]["endgame"]["flat"].as_array().unwrap().len(), 3);
     }
 
     #[test]
