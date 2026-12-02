@@ -461,6 +461,7 @@ impl Summary {
             "recent": recent,
             "halts": self.halts,
             "sizing": sizing,
+            "hedge": self.hedge(),
             "min_edge": min_edge,
             "delays": delays,
             "gap_cal": gap_cal,
@@ -736,6 +737,45 @@ impl Summary {
             .collect()
     }
 
+    /// The Kalshi hedge study: per sizing rule, each position with its opposite
+    /// side bought on Kalshi at the fill (while it locked ≥ the minimum), held to
+    /// settlement. Lock is the hedged P&L per Polymarket US share; `hedged` the
+    /// share of the position Kalshi's book covered.
+    fn hedge(&self) -> Vec<Value> {
+        let mut ordered: Vec<&Value> =
+            self.settles.iter().filter(|s| s.get("hedge").is_some_and(Value::is_object)).collect();
+        ordered.sort_by_key(|s| i(s, "t_ns"));
+        crate::engine::RULES
+            .iter()
+            .filter_map(|rule| {
+                let (mut cum, mut peak, mut dd, mut want, mut got) = (0.0f64, 0.0f64, 0.0f64, 0.0, 0.0);
+                let mut rows = Vec::new();
+                for s in &ordered {
+                    let (a, h) = (&s["alt"][*rule], &s["hedge"][*rule]);
+                    let (sh, pnl, hw, hg) = (f(a, "shares"), f(h, "pnl"), f(h, "want"), f(h, "got"));
+                    if !(sh.is_finite() && pnl.is_finite() && hw.is_finite() && hg.is_finite()) || sh <= 1e-9 {
+                        continue;
+                    }
+                    cum += pnl;
+                    peak = peak.max(cum);
+                    dd = dd.max(peak - cum);
+                    want += hw;
+                    got += hg;
+                    rows.push(Row { key: (String::new(), i(s, "open")), shares: sh, pnl });
+                }
+                if rows.is_empty() {
+                    return None;
+                }
+                let mut v = clustered(&rows);
+                v["label"] = (*rule).into();
+                v["hedged_pct"] = if want > 0.0 { round(100.0 * got / want, 1) } else { Value::Null };
+                v["max_dd"] = round(dd, 2);
+                v["shares"] = round(rows.iter().map(|r| r.shares).sum(), 1);
+                Some(v)
+            })
+            .collect()
+    }
+
     /// The delay study: per probe delay, overall and per coin, how much of the
     /// order filled, the slippage against the decision's ask, and settled net
     /// ¢/share clustered by window.
@@ -808,6 +848,25 @@ mod tests {
 
     fn settle(id: u64, asset: &str, open: i64, pnl: f64, won: bool, t_ns: i64) -> Value {
         json!({"type": "pu_settle", "id": id, "asset": asset, "open": open, "shares": 10.0, "pnl": pnl, "won": won, "t_ns": t_ns})
+    }
+
+    #[test]
+    fn hedge_table_scores_the_hedged_positions() {
+        let mut s = Summary { epoch: "8".into(), ..Summary::default() };
+        for k in 0..25u64 {
+            let open = 1_800_000_000 + 900 * k as i64;
+            let mut r = settle(k + 1, "BTC", open, if k % 2 == 0 { 4.0 } else { -6.0 }, k % 2 == 0, (open + 930) * NS);
+            r["epoch"] = "8".into();
+            r["alt"] = json!({"flat": {"shares": 10.0, "cost": 6.0, "pnl": r["pnl"]}});
+            r["hedge"] = json!({"flat": {"want": 10.0, "got": 8.0, "pnl": if k % 2 == 0 { 0.4 } else { 0.2 }}});
+            s.ingest(&r);
+        }
+        let h = s.hedge();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0]["label"], "flat");
+        assert_eq!(h[0]["hedged_pct"].as_f64().unwrap(), 80.0);
+        assert_eq!(h[0]["pnl"].as_f64().unwrap(), 7.6);
+        assert!(h[0]["t"].as_f64().unwrap() > 2.0);
     }
 
     #[test]

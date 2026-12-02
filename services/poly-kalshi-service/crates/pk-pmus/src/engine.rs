@@ -21,6 +21,7 @@
 //! | `pu_shadow`, `pu_shadow_settle` | the first gap ≥ `shadow_min_edge` per coin-window (the min-edge-3¢ rule), top-of-book cost, never filled |
 //! | `pu_fill_probe`, `pu_probe_settle` | delay study: the order walked against the book 25–150 ms after the decision (never a position) |
 //! | `pu_book_err` | a window's first book error past its open |
+//! | `k_hedge` on `pu_decision`, `hedge` on `pu_fill` / `pu_settle` | Kalshi hedge study: Kalshi's book on the opposite side, and each sizing rule's position hedged there (never traded) |
 //! | `pu_halt`, `pu_ack`, `pu_kill`, `pu_status` | risk and housekeeping |
 //!
 //! Sizing is measured, not traded: each fill also journals what the sizing
@@ -83,6 +84,45 @@ pub struct Position {
     /// The Kelly rules' (per-trade, per-window) USD caps when `alt` was sized.
     #[serde(default)]
     pub kelly_cap: Option<(f64, f64)>,
+    /// Kalshi hedge study: each sizing rule's opposite side bought on Kalshi at the fill.
+    #[serde(default)]
+    pub hedge: BTreeMap<String, Hedge>,
+}
+
+/// The opposite side bought on Kalshi against its book at the fill: `want`
+/// shares (the rule's Polymarket US size), `got` of them while each still
+/// locked at least `hedge_min_lock` after both fees.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct Hedge {
+    pub want: f64,
+    pub got: f64,
+    pub usd: f64,
+    pub fee: f64,
+}
+
+/// Kalshi's taker fee for an order that took `taken` (price, qty) levels:
+/// rate · C · p(1 − p) summed, rounded up to the cent.
+pub fn kalshi_fee(rate: f64, taken: &[(f64, f64)]) -> f64 {
+    let raw: f64 = taken.iter().map(|(p, q)| rate * q * p * (1.0 - p)).sum();
+    if raw <= 0.0 { 0.0 } else { (raw * 100.0 - 1e-9).ceil() / 100.0 }
+}
+
+/// Hedges `want` shares bought at all-in `pm_cost` each on Kalshi `levels`
+/// (cheapest first), level by level while each share still locks at least
+/// `min_lock` (1 − pm_cost − p − rate·p(1 − p)).
+pub fn hedge_walk(levels: &[(f64, f64)], want: f64, pm_cost: f64, rate: f64, min_lock: f64) -> Hedge {
+    let mut taken = Vec::new();
+    let (mut got, mut usd) = (0.0, 0.0);
+    for &(p, q) in levels {
+        let take = q.min(want - got);
+        if take <= 1e-9 || 1.0 - pm_cost - p - rate * p * (1.0 - p) < min_lock - 1e-12 {
+            break;
+        }
+        got += take;
+        usd += take * p;
+        taken.push((p, take));
+    }
+    Hedge { want, got, usd, fee: kalshi_fee(rate, &taken) }
 }
 
 /// A sizing rule's counterfactual fill.
@@ -301,6 +341,14 @@ impl KBook {
         let bid = key_px(*self.yes.keys().next_back()?);
         let ask = key_px(px_key(1.0) - *self.no.keys().next_back()?);
         (ask > bid).then(|| Quote { bid, ask, age_ms: (t_ns - self.last_ns) / 1_000_000 })
+    }
+
+    /// What hedging a Polymarket US position costs here, cheapest first: an
+    /// Up position is hedged by buying No (taking Yes bids at 1 − bid), a
+    /// Down position by buying Yes (taking No bids at 1 − bid).
+    fn hedge_levels(&self, pm_up: bool) -> Vec<(f64, f64)> {
+        let side = if pm_up { &self.yes } else { &self.no };
+        side.iter().rev().map(|(k, q)| (key_px(px_key(1.0) - *k), *q)).filter(|l| l.1 > 0.0).collect()
     }
 }
 
@@ -608,6 +656,26 @@ impl Engine {
         self.kbooks.get(w.kalshi_ticker.as_ref()?)?.quote(t_ns)
     }
 
+    /// Kalshi's book on the side that hedges a Polymarket US position, and its age.
+    fn hedge_book(&self, i: usize, open: i64, pm_up: bool, t_ns: i64) -> Option<(Vec<(f64, f64)>, i64)> {
+        let w = self.windows.get(&(i, open))?;
+        let b = self.kbooks.get(w.kalshi_ticker.as_ref()?)?;
+        b.snapshot.then(|| (b.hedge_levels(pm_up), (t_ns - b.last_ns) / 1_000_000))
+    }
+
+    /// The hedge side of Kalshi's book for a position costing `pm_cost` a share:
+    /// top levels, total depth, and the depth that locks at least `hedge_min_lock`.
+    fn hedge_json(&self, levels: &[(f64, f64)], age_ms: i64, pm_cost: f64) -> Value {
+        let rate = self.cfg.kalshi_fee_rate;
+        let lock = |p: f64| 1.0 - pm_cost - p - rate * p * (1.0 - p);
+        let lockable: f64 =
+            levels.iter().filter(|(p, _)| lock(*p) >= self.cfg.hedge_min_lock - 1e-12).map(|l| l.1).sum();
+        json!({"age_ms": age_ms, "best": levels.first().map(|l| r4(l.0)),
+               "lock_best": levels.first().map(|(p, _)| r4(lock(*p))),
+               "depth": r4(levels.iter().map(|l| l.1).sum()), "depth_lock": r4(lockable),
+               "levels": levels.iter().take(8).map(|(p, q)| json!([r4(*p), r4(*q)])).collect::<Vec<_>>()})
+    }
+
     fn pm_quote(&self, i: usize, open: i64, t_ns: i64) -> Option<PmView> {
         let q = self.pm.get(&(i, open))?;
         Some(PmView {
@@ -796,6 +864,9 @@ impl Engine {
         self.counters.decisions += 1;
         self.dirty = true;
         let left = (open + WINDOW_S) as f64 - t_ns as f64 / NS as f64;
+        let k_hedge = self
+            .hedge_book(i, open, up, t_ns)
+            .map_or(Value::Null, |(lv, age)| self.hedge_json(&lv, age, px + fee));
         self.record(
             t_ns,
             "pu_decision",
@@ -808,7 +879,7 @@ impl Engine {
                 "fee_coef": w.fee_coef, "fee_theta": theta,
                 "ask": r4(px), "fee": r6(fee), "edge": r6(edge), "limit": r4(limit), "shares": shares,
                 "q_cons": r4(q_cons_v), "kalshi_book_age_ms": k.age_ms,
-                "cost": r4(px + fee), "rpd": r4(edge / (px + fee)),
+                "cost": r4(px + fee), "rpd": r4(edge / (px + fee)), "k_hedge": k_hedge,
                 "epoch": self.cfg.epoch, "mode": "paper",
             }),
         );
@@ -966,6 +1037,33 @@ impl Engine {
         let (got, usd, fee) = walk(&levels, o.shares, |p| Self::fee(o.theta, p));
         let depth: f64 = levels.iter().map(|l| l.1).sum();
         let alt = if got > 1e-9 { self.size_rules(&o, &levels, got) } else { BTreeMap::new() };
+        // Kalshi hedge study: each rule's size hedged on Kalshi's book as it stands at the fill.
+        let (hedge, hedge_v) = match self.hedge_book(o.asset, o.open, o.up, t_ns).filter(|_| got > 1e-9) {
+            Some((lv, age)) => {
+                let (rate, min_lock) = (self.cfg.kalshi_fee_rate, self.cfg.hedge_min_lock);
+                let h: BTreeMap<String, Hedge> = alt
+                    .iter()
+                    .filter(|(_, a)| a.shares > 1e-9)
+                    .map(|(k, a)| (k.clone(), hedge_walk(&lv, a.shares, (a.usd + a.fee) / a.shares, rate, min_lock)))
+                    .collect();
+                let mut v = self.hedge_json(&lv, age, (usd + fee) / got);
+                let rules: serde_json::Map<String, Value> = h
+                    .iter()
+                    .map(|(k, x)| {
+                        let a = &alt[k];
+                        let lock = if x.got > 1e-9 {
+                            1.0 - (a.usd + a.fee) / a.shares - (x.usd + x.fee) / x.got
+                        } else {
+                            f64::NAN
+                        };
+                        (k.clone(), json!({"want": r4(x.want), "got": r4(x.got), "usd": r4(x.usd), "fee": r4(x.fee), "lock": r4(lock)}))
+                    })
+                    .collect();
+                v["rules"] = rules.into();
+                (h, v)
+            }
+            None => (BTreeMap::new(), Value::Null),
+        };
         let body = json!({
             "id": id, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" }, "mode": "paper",
             "limit": r4(o.limit), "ask_now": if best.is_finite() { r4(best) } else { Value::Null },
@@ -977,6 +1075,7 @@ impl Engine {
             "cal": {"beta": r4(self.beta()), "n": self.cal.n, "q_side": r4(o.fair), "q_cons": r4(o.q_cons),
                     "q_cal": r4(o.px + o.fee + self.beta() * (o.fair - o.px - o.fee))},
             "kelly_cap": {"trade": self.cfg.kelly_trade_usd, "window": self.cfg.kelly_window_usd},
+            "hedge": hedge_v,
             "sizes": alt.iter().map(|(k, a)| (k.clone(), json!({"target": r4(a.target), "shares": r4(a.shares), "usd": r4(a.usd), "fee": r6(a.fee)})))
                 .collect::<serde_json::Map<String, Value>>(),
         });
@@ -998,6 +1097,7 @@ impl Engine {
                 epoch: self.cfg.epoch.clone(),
                 alt,
                 kelly_cap: Some((self.cfg.kelly_trade_usd, self.cfg.kelly_window_usd)),
+                hedge,
             });
             self.dirty = true;
         } else {
@@ -1251,6 +1351,22 @@ impl Engine {
                 .iter()
                 .map(|(k, a)| (k.clone(), json!({"shares": r4(a.shares), "cost": r4(a.usd + a.fee), "pnl": r4(payout(a) - a.usd - a.fee)})))
                 .collect();
+            // Kalshi hedge study: the Kalshi leg pays when Kalshi resolves against the
+            // Polymarket US side (Kalshi's own result; Polymarket US's when it has none).
+            let k_wins = match kalshi {
+                Some(k) => (k == "yes") != p.up,
+                None => p.won() != Some(true),
+            };
+            let hedge: serde_json::Map<String, Value> = p
+                .hedge
+                .iter()
+                .filter_map(|(k, h)| {
+                    let a = p.alt.get(k)?;
+                    let k_pnl = if k_wins { h.got } else { 0.0 } - h.usd - h.fee;
+                    Some((k.clone(), json!({"want": r4(h.want), "got": r4(h.got), "k_cost": r4(h.usd + h.fee),
+                                            "k_pnl": r4(k_pnl), "pnl": r4(payout(a) - a.usd - a.fee + k_pnl)})))
+                })
+                .collect();
             self.counters.settled += 1;
             self.dirty = true;
             self.record(
@@ -1260,7 +1376,8 @@ impl Engine {
                        "outcome": outcome, "won": p.won(), "shares": r4(p.shares), "usd": r4(p.usd), "fee": r6(p.fee),
                        "pnl": r4(pnl), "per_share": r4(pnl / p.shares.max(1e-9)), "live": false, "epoch": p.epoch,
                        "entry_day": day, "day_pnl": r4(self.p.realized.get(&day).copied().unwrap_or(0.0)), "alt": alt,
-                       "kelly_cap": p.kelly_cap.map(|(t, w)| json!({"trade": t, "window": w}))}),
+                       "kelly_cap": p.kelly_cap.map(|(t, w)| json!({"trade": t, "window": w})),
+                       "kalshi_outcome": kalshi, "hedge": if hedge.is_empty() { Value::Null } else { hedge.into() }}),
             );
         }
         let today = day_of(t_ns / NS);
@@ -1410,6 +1527,42 @@ mod tests {
         let f = e.take_records().into_iter().find(|r| r["type"] == "pu_fill").unwrap();
         assert_eq!(f["shares"].as_f64().unwrap(), 8.0);
         assert!((f["avg"].as_f64().unwrap() - 0.5525).abs() < 1e-4);
+    }
+
+    #[test]
+    fn kalshi_hedge_walks_while_it_locks_and_rounds_the_fee_up() {
+        assert_eq!(kalshi_fee(0.07, &[(0.36, 10.0)]), 0.17); // 0.16128 → 0.17
+        assert_eq!(kalshi_fee(0.07, &[]), 0.0);
+        // Cost 0.57: 0.36 locks ≈ 5.4¢, 0.40 ≈ 1.3¢, 0.42 < 1¢ (stop).
+        let h = hedge_walk(&[(0.36, 5.0), (0.40, 5.0), (0.42, 50.0)], 20.0, 0.57, 0.07, 0.01);
+        assert_eq!((h.want, h.got), (20.0, 10.0));
+        assert!((h.usd - 3.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fills_journal_and_settle_a_kalshi_hedge_per_rule() {
+        let mut e = engine();
+        let t = (OPEN + 300) * NS;
+        kalshi(&mut e, 0.64, 0.66, t); // Up hedged with Kalshi No at 1 − 0.64 = 0.36
+        e.on_pm_quote(0, OPEN, Some(0.54), Some(0.55), None, t);
+        let acts = e.tick(t);
+        let d = &decisions(&mut e)[0];
+        assert_eq!(d["side"], "up");
+        assert_eq!(d["k_hedge"]["best"].as_f64().unwrap(), 0.36);
+        assert_eq!(d["k_hedge"]["depth_lock"].as_f64().unwrap(), 100.0);
+        e.on_book(acts[0].id, &[(0.54, 50.0)], &[(0.55, 50.0)], t + 150_000_000);
+        let f = e.take_records().into_iter().find(|r| r["type"] == "pu_fill").unwrap();
+        let h = &f["hedge"]["rules"]["flat"];
+        assert_eq!((h["want"].as_f64().unwrap(), h["got"].as_f64().unwrap()), (10.0, 10.0));
+        assert_eq!(h["fee"].as_f64().unwrap(), 0.17);
+        let pm_c = 0.55 + 0.0695 * 0.55 * 0.45;
+        assert!((h["lock"].as_f64().unwrap() - (1.0 - pm_c - 0.377)).abs() < 1e-3, "{h}");
+        // Both venues say Yes: Polymarket US wins, the Kalshi No leg loses its cost.
+        e.on_resolved("BTC", OPEN, "yes", Some("yes"), (OPEN + 930) * NS);
+        let s = e.take_records().into_iter().find(|r| r["type"] == "pu_settle").unwrap();
+        let want = 10.0 * (1.0 - pm_c) - 3.6 - 0.17;
+        assert!((s["hedge"]["flat"]["pnl"].as_f64().unwrap() - want).abs() < 1e-3, "{s}");
+        assert_eq!(s["kalshi_outcome"], "yes");
     }
 
     #[test]
