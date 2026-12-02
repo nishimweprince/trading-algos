@@ -684,3 +684,18 @@ def test_pm_from_env(monkeypatch):
     assert t.wallet == "0xfund" and t.sig_type_env is None
     monkeypatch.setenv("PM_SIG_TYPE", "3")
     assert pm_trade.from_env().sig_type_env == 3
+
+
+def test_b_near_certain_ask_does_not_crash(tmp_path):
+    """PM ask 0.989 (0.001 tick) puts the B floor at q == 1.0; target must not divide by 0."""
+
+    async def go():
+        e, sx, b = _engine(tmp_path, time.time() - 600, strategies="B")
+        b.bids, b.asks = {0.985: 100}, {0.989: 100}
+        q, stake, why = e.target((MH, True), "B", time.time())
+        assert q is None and why == "range"
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert not e.orders
+
+    asyncio.run(go())

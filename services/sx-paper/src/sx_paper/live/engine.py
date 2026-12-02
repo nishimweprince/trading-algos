@@ -296,6 +296,12 @@ class Engine:
             q = max(floor, best) if best is not None else floor
             if mid is None or q - mid > self.p.gap_max + 1e-9:
                 return None, 0.0, "gap"
+            # PM ask >= 0.989 (0.001 tick) rounds the floor to q == 1.0: check the range
+            # before dividing by 1 - q (a ZeroDivisionError here killed the quote loop)
+            if not 0.02 <= q <= 0.98:
+                return None, 0.0, "range"
+            if q > self.p.b_max_q + 1e-9:
+                return None, 0.0, "q_max"
             n = min(self.caps.per_order / (1 - q), self.p.depth_frac * (asz or 0.0))
             stake = n * (1 - q)
         else:

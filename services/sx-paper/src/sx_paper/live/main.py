@@ -24,6 +24,7 @@ import json
 import os
 import signal
 import time
+import traceback
 from pathlib import Path
 
 import httpx
@@ -289,37 +290,54 @@ async def run(a: argparse.Namespace) -> None:
                 engine.log("error", f"catalog: {type(e).__name__}: {e}")
             await asyncio.sleep(5)
 
+    stop = asyncio.Event()
+    crashed: list[str] = []
+
+    def supervise(t: asyncio.Task) -> None:
+        # A background loop that raises would otherwise die silently (the task list holds
+        # the reference, so asyncio never logs it): log it, cancel orders and exit non-zero
+        # so systemd restarts the unit.
+        if t.cancelled() or t.exception() is None:
+            return
+        ex = t.exception()
+        tb = "".join(traceback.format_exception(ex)).rstrip()
+        print(f"task {t.get_name()} crashed:\n{tb}", flush=True)
+        engine.log("error", f"task {t.get_name()} crashed: {type(ex).__name__}: {ex}")
+        crashed.append(t.get_name())
+        stop.set()
+
     tasks = [
-        asyncio.create_task(catalog_loop()),
-        asyncio.create_task(engine.quote_loop()),
-        asyncio.create_task(engine.rehedge_loop()),
-        asyncio.create_task(engine.balances_loop()),
-        asyncio.create_task(serve(engine, a.host, a.port)),
-        asyncio.create_task(collect_forever({})),
+        asyncio.create_task(catalog_loop(), name="catalog"),
+        asyncio.create_task(engine.quote_loop(), name="quote_loop"),
+        asyncio.create_task(engine.rehedge_loop(), name="rehedge_loop"),
+        asyncio.create_task(engine.balances_loop(), name="balances_loop"),
+        asyncio.create_task(serve(engine, a.host, a.port), name="panel"),
+        asyncio.create_task(collect_forever({}), name="gc"),
     ]
     if account is not None:
         await account.start()
         tasks += [
-            asyncio.create_task(engine.heartbeat_loop()),
-            asyncio.create_task(engine.reconcile_fills_loop()),
+            asyncio.create_task(engine.heartbeat_loop(), name="heartbeat"),
+            asyncio.create_task(engine.reconcile_fills_loop(), name="fills_poll"),
         ]
     if tape is not None:
-        tasks.append(asyncio.create_task(tape.run(http)))
+        tasks.append(asyncio.create_task(tape.run(http), name="tape"))
+    for t in tasks:
+        t.add_done_callback(supervise)
 
-    stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     print(f"panel on http://{a.host}:{a.port}/", flush=True)
     await stop.wait()
-    engine.log("stop", "signal: cancelling everything")
+    engine.log("stop", ("crash" if crashed else "signal") + ": cancelling everything")
     await engine.cancel_everything("shutdown")
     for t in tasks:
         t.cancel()
     # Orders are cancelled and the ledger is written (autocommit). Exit now rather than wait
     # for every WebSocket close handshake (up to 10 s per Polymarket shard).
-    print("stopped", flush=True)
-    os._exit(0)
+    print("stopped" + (f" after crash of {', '.join(crashed)}" if crashed else ""), flush=True)
+    os._exit(1 if crashed else 0)
 
 
 def main() -> None:
