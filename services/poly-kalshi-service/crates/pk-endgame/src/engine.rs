@@ -617,6 +617,8 @@ impl Engine {
         Value::Object(m)
     }
 
+    /// A price point straight into the model's series (tests; spot frames do this live).
+    #[cfg(test)]
     pub fn on_tick(&mut self, asset: usize, sec: i64, px: f64, t_ns: i64) {
         if let Some(s) = self.series.get_mut(asset) {
             s.push(sec, px, t_ns);

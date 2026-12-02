@@ -438,7 +438,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             h.set_wanted(ids);
             spot_feeds.push(h);
         }
-        tracing::info!("spot feeds on (recorded only)");
+        tracing::info!("spot feeds on (the model's price)");
     }
     *app.spot.lock() = spot_feeds;
     // Kalshi order books (read-only), when a key is configured.
