@@ -36,6 +36,9 @@ from ..units import ODDS_SCALE, USDC_SCALE
 
 BASE = "https://api.sx.bet"
 MAINNET_CHAIN = 4162
+# One slow heartbeat must not use up the health margin (stale at hb_timeout_s - 5 = 10 s):
+# give up after 3 s and let the next beat (every hb_every_s) try again.
+HB_HTTP_TIMEOUT_S = 3.0
 
 ORDER_TYPES = [
     {"name": "marketHash", "type": "bytes32"},
@@ -348,11 +351,16 @@ class SxTrader:
             "data", {}
         )
 
-    async def heartbeat(self, timeout_s: int) -> dict:
+    async def heartbeat(self, timeout_s: int, http_timeout_s: float = HB_HTTP_TIMEOUT_S) -> dict:
         try:
-            d = (await self._req("POST", "/heartbeat/v3", json={"timeoutSeconds": timeout_s}))[
-                "data"
-            ]
+            d = (
+                await self._req(
+                    "POST",
+                    "/heartbeat/v3",
+                    json={"timeoutSeconds": timeout_s},
+                    timeout=httpx.Timeout(http_timeout_s, connect=min(http_timeout_s, 2.0)),
+                )
+            )["data"]
         except Exception:
             self.stats["hb_fail"] += 1
             raise

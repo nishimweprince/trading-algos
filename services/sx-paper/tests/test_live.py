@@ -699,3 +699,28 @@ def test_b_near_certain_ask_does_not_crash(tmp_path):
         assert not e.orders
 
     asyncio.run(go())
+
+
+def test_catalog_reuses_match_until_games_change(monkeypatch):
+    from sx_paper.live import feeds
+    from sx_paper.match import PmGame
+
+    calls = []
+
+    def fake_map(m, games, strict=False, max_dt_s=0):
+        calls.append(m["marketHash"])
+        return [{"marketHash": m["marketHash"], "outcome_one": True}]
+
+    monkeypatch.setattr(feeds, "map_sx_market", fake_map)
+    c = feeds.Catalog()
+    g1 = [PmGame(("a", "b"), 100.0, [{"id": "1", "clobTokenIds": "[1,2]"}])]
+    g2 = [PmGame(("a", "b"), 100.0, [{"id": "1", "clobTokenIds": "[1,2]"}, {"id": "2"}])]
+    m = {"marketHash": "0xm", "gameTime": 100}
+    assert c._map(m, g1, feeds.games_sig(g1)) == (
+        [{"marketHash": "0xm", "outcome_one": True}],
+        False,
+    )
+    assert c._map(m, g1, feeds.games_sig(g1))[1] is True  # same games: cached
+    assert c._map(m, g2, feeds.games_sig(g2))[1] is False  # PM added a market: rematch
+    assert c._map({**m, "gameTime": 160}, g2, feeds.games_sig(g2))[1] is False  # moved game
+    assert calls == ["0xm", "0xm", "0xm"]

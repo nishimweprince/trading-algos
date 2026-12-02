@@ -39,6 +39,23 @@ from ..sx_book import SxBook
 WS_SX = "wss://realtime.sx.bet/connection/websocket"
 SHARD = 200
 STRICT_DT_S = 900
+MATCH_YIELD_EVERY = 20  # markets matched between event-loop yields on a cold refresh
+
+
+def games_sig(games: list) -> int:
+    """Fingerprint of a league's Polymarket games (teams, start, markets): a cached match
+    stays valid while it is unchanged."""
+    return hash(
+        tuple(
+            (
+                g.teams,
+                g.start,
+                tuple(sorted(str(m.get("id") or m.get("conditionId")) for m in g.markets)),
+                tuple(str(m.get("clobTokenIds")) for m in g.markets),
+            )
+            for g in games
+        )
+    )
 
 
 # ---------------------------------------------------------------- catalog
@@ -49,6 +66,20 @@ class Catalog:
         self.league_ids: dict[int, str] = {}
         self.last_ok = 0.0
         self.errors = 0
+        # marketHash -> (league games fingerprint, gameTime, map_sx_market rows). The strict
+        # matcher over every market took ~3 s of event loop per refresh on the 2 vCPU host
+        # (health flapped on loop lag every ~70 s); only new or changed markets are matched now.
+        self.match_cache: dict[str, tuple[int, float, list[dict]]] = {}
+        self.matched = self.reused = 0
+
+    def _map(self, m: dict, games: list, sig: int) -> tuple[list[dict], bool]:
+        mh, gt = m["marketHash"], float(m["gameTime"])
+        hit = self.match_cache.get(mh)
+        if hit and hit[0] == sig and hit[1] == gt:
+            return hit[2], True
+        rows = map_sx_market(m, games, strict=True, max_dt_s=STRICT_DT_S)
+        self.match_cache[mh] = (sig, gt, rows)
+        return rows, False
 
     async def _sx(self, http: httpx.AsyncClient, path: str, **params) -> dict:
         r = await http.get(
@@ -87,6 +118,7 @@ class Catalog:
                     self.league_ids[lg["leagueId"]] = lg["label"]
         sem = asyncio.Semaphore(6)
         failed: set[str] = set()
+        seen: set[str] = set()
 
         async def one(lid: int, label: str) -> list[dict]:
             out = []
@@ -109,8 +141,19 @@ class Catalog:
                     games = await self._pm_games(
                         http, SX_LEAGUE_TO_PM_SERIES[label], t0 - 3600, t1 + 3600
                     )
+                    sig = games_sig(games)
+                    fresh_n = 0
                     for m in mkts:
-                        for row in map_sx_market(m, games, strict=True, max_dt_s=STRICT_DT_S):
+                        seen.add(m["marketHash"])
+                        mapped, cached = self._map(m, games, sig)
+                        if cached:
+                            self.reused += 1
+                        else:
+                            self.matched += 1
+                            fresh_n += 1
+                            if fresh_n % MATCH_YIELD_EVERY == 0:
+                                await asyncio.sleep(0)  # let quotes/cancels run mid-match
+                        for row in mapped:
                             out.append(
                                 {
                                     **row,
@@ -137,6 +180,9 @@ class Catalog:
             if r["league"] in failed and k not in fresh and r["gameTime"] >= t0:
                 fresh[k] = r
         self.rows = fresh
+        if not failed:  # drop markets that left the window (a failed league keeps its cache)
+            for mh in [k for k in self.match_cache if k not in seen]:
+                del self.match_cache[mh]
         self.last_ok = time.time()
 
     def events(self) -> set[str]:

@@ -56,6 +56,7 @@ class Params:
     replace_age_s: float = 3.0
     order_life_s: int = 3600
     hb_timeout_s: int = 15
+    hb_every_s: float = 2.5  # beats per staleness window (10 s): ~3 tries at 3 s timeout each
     max_loop_lag_ms: float = 500.0
     strategies: str = "BC"
     preset: str = "standard"
@@ -742,7 +743,7 @@ class Engine:
                 await self.sx.heartbeat(self.p.hb_timeout_s)
             except Exception as ex:
                 self.log("hb_fail", f"{type(ex).__name__}: {ex}")
-            await asyncio.sleep(5)
+            await asyncio.sleep(self.p.hb_every_s)
 
     async def reconcile_fills_loop(self) -> None:
         """REST backstop for the account stream: replay /fills-v3 from the oldest unsettled
