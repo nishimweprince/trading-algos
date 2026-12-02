@@ -135,7 +135,10 @@ replacement (PolyBolt) needs a Chainlink Data Streams key, and by the owner's
 choice the bot uses no Chainlink feed at all. The model's price is now **exchange
 spot**: the Coinbase mid, or when Coinbase is more than 3 s old the Binance mid
 scaled by a running Coinbase/Binance ratio (EWMA 0.01, updated while both are
-fresh). Everything else in the model (60 s averages, σ, sd floor and multiplier)
+fresh). A second with no frame for the coin carries the last quote (≤ 60 s,
+while its venue is still sending frames); added 2026-12-02 17:24Z after the
+first window on the Buffalo host, before any endgame decision, because quiet
+coins (BNB, DOGE, HYPE, XRP) missed the 45-of-60 opening seconds. Everything else in the model (60 s averages, σ, sd floor and multiplier)
 reads this series as it read Chainlink's. Polymarket still settles on Chainlink:
 how often the spot averages agree with Polymarket's outcome
 (`eg_resolution.agree`; RTDS Chainlink was 99.7%) is reported as the basis risk.

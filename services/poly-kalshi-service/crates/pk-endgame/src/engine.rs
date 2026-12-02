@@ -244,6 +244,13 @@ impl Spot {
 /// Spot venues, in order of preference for the adjusted model.
 pub const SPOT_VENUES: [&str; 2] = ["cb", "bn"];
 
+/// A coin's quote counts as fresh for this long after its last frame.
+const SPOT_FRESH_NS: i64 = 3 * NS;
+/// A quiet coin's last quote is carried into each new second for at most this
+/// long, and only while its venue is still sending frames for other coins:
+/// Coinbase's `ticker` speaks only on trades, so a quiet book is not a stale one.
+const SPOT_CARRY_NS: i64 = 60 * NS;
+
 #[derive(Default)]
 struct WinState {
     /// The opening average and its seconds.
@@ -279,6 +286,8 @@ struct Counters {
     kalshi_frames: u64,
     kalshi_resets: u64,
     spot_frames: u64,
+    /// Seconds filled by carrying a quiet coin's last quote.
+    carried: u64,
 }
 
 /// The persisted part (`state.json`).
@@ -328,6 +337,8 @@ pub struct Engine {
     basis: Vec<Option<f64>>,
     /// Per asset: the venue behind the newest model price.
     price_src: Vec<&'static str>,
+    /// Newest frame from each spot venue, any coin (is the socket alive?).
+    venue_last_ns: [i64; 2],
     pending: Vec<Order>,
     kg_pending: Vec<kgap::KgOrder>,
     study_pending: Vec<study::StudyOrder>,
@@ -416,6 +427,7 @@ impl Engine {
             spot: (0..n).map(|_| [Spot::default(), Spot::default()]).collect(),
             basis: vec![None; n],
             price_src: vec![""; n],
+            venue_last_ns: [0; 2],
             pending: Vec::new(),
             kg_pending: Vec::new(),
             study_pending: Vec::new(),
@@ -584,24 +596,54 @@ impl Engine {
             return None;
         }
         self.spot[i][j].push((a + b) / 2.0, t_ns);
+        self.venue_last_ns[j] = self.venue_last_ns[j].max(t_ns);
         self.counters.spot_frames += 1;
-        let fresh = |s: &Spot| s.last_ns > 0 && t_ns - s.last_ns <= 3 * NS;
+        let fresh = |s: &Spot| s.last_ns > 0 && t_ns - s.last_ns <= SPOT_FRESH_NS;
         let (cb, bn) = (&self.spot[i][0], &self.spot[i][1]);
         if fresh(cb) && fresh(bn) {
             let r = cb.mid / bn.mid;
             self.basis[i] = Some(self.basis[i].map_or(r, |x| x + 0.01 * (r - x)));
         }
-        let (px, src) = if fresh(cb) {
-            (cb.mid, "cb")
-        } else if fresh(bn) {
-            (bn.mid * self.basis[i].unwrap_or(1.0), "bn")
-        } else {
-            return None;
-        };
+        let (px, src) = self.spot_price(i, t_ns)?;
         self.price_src[i] = src;
         self.series[i].push(t_ns.div_euclid(NS), px, t_ns);
         self.counters.ticks += 1;
         Some(i)
+    }
+
+    /// The model's price for coin `i` now: Coinbase's mid when its quote is
+    /// fresh, else Binance's × the basis when fresh, else the newer of the two
+    /// quotes carried (≤ 60 s, its venue still sending frames).
+    fn spot_price(&self, i: usize, t_ns: i64) -> Option<(f64, &'static str)> {
+        let (cb, bn) = (&self.spot[i][0], &self.spot[i][1]);
+        let scaled = |s: &Spot, j: usize| if j == 0 { s.mid } else { s.mid * self.basis[i].unwrap_or(1.0) };
+        let fresh = |s: &Spot| s.last_ns > 0 && t_ns - s.last_ns <= SPOT_FRESH_NS;
+        if fresh(cb) {
+            return Some((cb.mid, "cb"));
+        }
+        if fresh(bn) {
+            return Some((scaled(bn, 1), "bn"));
+        }
+        let j = if cb.last_ns >= bn.last_ns { 0 } else { 1 };
+        let s = &self.spot[i][j];
+        let alive = t_ns - self.venue_last_ns[j] <= SPOT_FRESH_NS;
+        (s.last_ns > 0 && alive && t_ns - s.last_ns <= SPOT_CARRY_NS).then(|| (scaled(s, j), SPOT_VENUES[j]))
+    }
+
+    /// Carries each coin's price into the current second when no frame has
+    /// written it yet (a quiet book holds its price; the settlement average is
+    /// over seconds, not over trades). A later frame in the second overwrites it.
+    fn carry_spot(&mut self, t_ns: i64) {
+        let sec = t_ns.div_euclid(NS);
+        for i in 0..self.series.len() {
+            if self.series[i].last().is_some_and(|(s, _)| s < sec) {
+                if let Some((px, src)) = self.spot_price(i, t_ns) {
+                    self.price_src[i] = src;
+                    self.series[i].push(sec, px, t_ns);
+                    self.counters.carried += 1;
+                }
+            }
+        }
     }
 
     fn spot_json(&self, i: usize, t_ns: i64) -> Value {
@@ -719,6 +761,7 @@ impl Engine {
 
     /// One clock step: closes, the closing-stretch grid, entries, paper fills.
     pub fn tick(&mut self, t_ns: i64) -> Vec<Action> {
+        self.carry_spot(t_ns);
         let mut actions = Vec::new();
         let now_s = t_ns / NS;
         let now_f = t_ns as f64 / NS as f64;
@@ -1876,6 +1919,33 @@ mod tests {
         let g = e.take_records().into_iter().find(|r| r["type"] == "eg_sec").unwrap();
         assert_eq!(g["spot"]["src"], "bn");
         assert!(g["spot"]["cb"]["mid"].as_f64().is_some());
+    }
+
+    #[test]
+    fn a_quiet_coin_carries_its_quote_while_its_venue_is_alive() {
+        let mut e = epoch2(&[]);
+        let t0 = (OPEN + 100) * NS;
+        e.on_spot_frame("cb", &cb(100.0), t0);
+        // 10 quiet seconds for this coin; Coinbase keeps talking about another coin.
+        for k in 1..=10 {
+            let t = t0 + k * NS + 50_000_000;
+            e.on_spot_frame("cb", r#"{"type":"ticker","product_id":"FOO-USD","best_bid":"1","best_ask":"1.1"}"#, t);
+            e.venue_last_ns[0] = t; // FOO is no asset of ours, so mark the venue by hand
+            e.tick(t);
+        }
+        assert_eq!(e.series[0].sum_between(OPEN + 100, OPEN + 110), (11, 1100.0));
+        assert_eq!(e.series[0].last_arrival_ns, t0 + 10 * NS + 50_000_000);
+        // A frame later in a carried second overwrites it.
+        e.on_spot_frame("cb", &cb(101.0), t0 + 10 * NS + 500_000_000);
+        assert_eq!(e.series[0].last().unwrap(), (OPEN + 110, 101.0));
+        // The venue goes silent: nothing is carried, the price goes stale.
+        e.tick(t0 + 20 * NS);
+        assert_eq!(e.series[0].last().unwrap().0, OPEN + 110);
+        // Alive but the coin quiet for over 60 s: not carried either.
+        let late = t0 + 80 * NS;
+        e.venue_last_ns[0] = late;
+        e.tick(late);
+        assert_eq!(e.series[0].last().unwrap().0, OPEN + 110);
     }
 
     #[test]

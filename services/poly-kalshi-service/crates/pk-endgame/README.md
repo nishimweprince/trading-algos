@@ -64,7 +64,11 @@ the data trustworthy:
 - **Price (epoch 4)**: exchange spot, one point per coin per second. The
   Coinbase `ticker` mid when ≤ 3 s old, else the Binance `bookTicker` mid
   scaled by a running Coinbase/Binance ratio (EWMA, updated while both are
-  fresh; Binance quotes USDT, ~10 bp above). `PK_EG_SPOT=yes` is required.
+  fresh; Binance quotes USDT, ~10 bp above). A second with no frame for the
+  coin carries its last quote (Coinbase's `ticker` speaks only on trades, so
+  quiet coins went whole seconds without one), for at most 60 s and only while
+  that venue is still sending frames; otherwise the price goes stale.
+  `PK_EG_SPOT=yes` is required.
   No Chainlink feed is used: the public RTDS topic stopped on 2026-11-30
   13:49Z and its PolyBolt successor needs a Chainlink Data Streams key.
   Polymarket still settles on Chainlink, so `eg_resolution.agree` (our spot
