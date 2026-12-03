@@ -77,6 +77,10 @@ pub struct Config {
     pub exit_delays_ms: Vec<i64>,
     /// The pre-registered exit delay (must be one of `exit_delays_ms`).
     pub exit_primary_ms: i64,
+    /// Kalshi hedge study: Kalshi's taker fee rate (fee = rate · C · p(1 − p), rounded up to the cent per order).
+    pub kalshi_fee_rate: f64,
+    /// Kalshi hedge study: a share is hedged only while it locks at least this much after both fees.
+    pub hedge_min_lock: f64,
     // --- paths, page, endpoints ---
     pub state_dir: PathBuf,
     pub kill_file: PathBuf,
@@ -213,6 +217,8 @@ impl Config {
             cons_age_half_ms: e.num("PK_PU_CONS_AGE_HALF_MS", 10_000.0)?,
             stake_usd: e.num("PK_PU_STAKE_USD", 5.0)?,
             exit_primary_ms: e.int("PK_PU_EXIT_PRIMARY_MS", 10_000)?,
+            kalshi_fee_rate: e.num("PK_PU_KALSHI_FEE", 0.07)?,
+            hedge_min_lock: e.num("PK_PU_HEDGE_MIN_LOCK", 0.01)?,
             kelly_trade_usd: e.num("PK_PU_KELLY_TRADE_USD", 50.0)?,
             kelly_window_usd: e.num("PK_PU_KELLY_WINDOW_USD", 100.0)?,
             exit_delays_ms: {
@@ -260,6 +266,7 @@ impl Config {
             "need 0 < PK_PU_KELLY_TRADE_USD <= PK_PU_KELLY_WINDOW_USD"
         );
         anyhow::ensure!(c.rpd_min > 0.0, "PK_PU_RPD_MIN must be positive");
+        anyhow::ensure!((0.0..1.0).contains(&c.kalshi_fee_rate), "PK_PU_KALSHI_FEE must be in [0, 1)");
         anyhow::ensure!(
             0.0 < c.min_px && c.min_px < c.max_px && c.max_px < 1.0,
             "need 0 < MIN_PX < MAX_PX < 1"

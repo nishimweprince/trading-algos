@@ -143,6 +143,30 @@ is saved on the host at `/root/pmus-epoch7-final.json`.
 - **If it fails:** the exit idea is retired with the 2 s result, and the bot stays a paper
   monitor.
 
+## Kalshi hedge study (2026-12-02, within epoch 8)
+
+Both venues settle on the same CF Benchmarks index, so a Polymarket US position plus the
+opposite side on Kalshi pays $1 whatever the price does. A replay of 510 epoch 8 fills at
+Kalshi's top of book locked about +3.0¢/share (t 8.4), but the journal had no Kalshi depth,
+so larger hedges could not be checked. The bot now records it (never traded):
+
+- **`pu_decision.k_hedge`.** Kalshi's book on the hedge side at the decision: an Up
+  position is hedged by buying Kalshi No (Yes bids at 1 − bid), a Down position by buying
+  Kalshi Yes (No bids at 1 − bid). It holds the top 8 levels, total depth, `best`,
+  `lock_best` (1 − Polymarket US cost − Kalshi price − Kalshi fee, per share) and
+  `depth_lock` (contracts that lock at least `PK_PU_HEDGE_MIN_LOCK`, 1¢).
+- **`pu_fill.hedge`.** The same book at the fill, and each sizing rule's size hedged on it
+  (`rules.<rule>`: `want`, `got`, `usd`, `fee`, `lock` per hedged share). The hedge walks
+  level by level while each share still locks at least 1¢; the rest stays unhedged. The
+  Kalshi fee is `PK_PU_KALSHI_FEE` (0.07) · C · p(1 − p), rounded up to the cent per order.
+- **`pu_settle.hedge`.** Each rule's hedged P&L: the Polymarket US leg on Polymarket US's
+  result plus the Kalshi leg on Kalshi's (`kalshi_outcome`), so the venues' rare
+  disagreements cost what they would.
+- **Page.** A "Kalshi hedge" table per rule: positions, share hedged, net per share, P&L,
+  worst drawdown and window-clustered t.
+
+Entry, gate, flat 10 and the 150 ms arrival are unchanged, so epoch 8 continues.
+
 ## Exit cost at tenth Kelly size (2026-12-01, within epoch 8)
 
 The epoch 8 verdict passed at 373 fills (10 s exit +2.22¢/share, t 3.55). Tenth Kelly is
