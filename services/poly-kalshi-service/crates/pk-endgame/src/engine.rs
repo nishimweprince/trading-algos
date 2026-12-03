@@ -180,6 +180,11 @@ pub enum Action {
     Enter { id: u64, asset: String, token: String, limit: f64, shares: f64 },
     /// Redeem a settled condition the wallet holds a winner of.
     Redeem { condition_id: String },
+    /// Live Kalshi lead: a real FAK buy on Polymarket.
+    KgEnter { id: u64, asset: String, token: String, limit: f64, shares: f64 },
+    /// Live Kalshi lead: the fill's hedge, an IOC on Kalshi (`bid` buys YES,
+    /// else sells YES = buys NO), limit quoted as the YES price.
+    KgHedge { id: u64, ticker: String, bid: bool, yes_price: f64, count: f64 },
 }
 
 /// The simulated order path (`PK_EG_EXEC=sim`): a paper fill lands at
@@ -347,6 +352,13 @@ pub struct Persisted {
     /// Per strategy: the fit behind `kelly_cal`.
     #[serde(default)]
     pub study_cal: BTreeMap<String, pk_core::hedge::Cal>,
+    /// Live Kalshi lead: settled P&L per UTC day (both legs).
+    #[serde(default)]
+    pub kg_realized: BTreeMap<String, f64>,
+    /// Live Kalshi lead: why entries stopped (a day loss clears the next UTC
+    /// day; an order error stays until cleared by hand).
+    #[serde(default)]
+    pub kg_halt: Option<kgap::KgHalt>,
 }
 
 pub struct Engine {
@@ -374,6 +386,12 @@ pub struct Engine {
     venue_last_ns: [i64; 2],
     pending: Vec<Order>,
     kg_pending: Vec<kgap::KgOrder>,
+    /// Live Kalshi lead: orders sent, awaiting their result.
+    kg_inflight: HashMap<u64, kgap::KgOrder>,
+    /// Live Kalshi lead: orders and hedges to send.
+    kg_actions: Vec<Action>,
+    /// Live Kalshi lead: Polymarket order errors in a row.
+    kg_pm_errors: u32,
     study_pending: Vec<study::StudyOrder>,
     /// Dollars each (strategy, window open, rule) has used toward its window cap.
     study_used: HashMap<(&'static str, i64, &'static str), f64>,
@@ -470,6 +488,9 @@ impl Engine {
             venue_last_ns: [0; 2],
             pending: Vec::new(),
             kg_pending: Vec::new(),
+            kg_inflight: HashMap::new(),
+            kg_actions: Vec::new(),
+            kg_pm_errors: 0,
             study_pending: Vec::new(),
             study_used: HashMap::new(),
             inflight: HashMap::new(),
@@ -536,6 +557,11 @@ impl Engine {
             self.sim.rtt_ms = ms;
             self.sim.rtt_n = n;
         }
+    }
+
+    /// Live Kalshi lead: orders and hedges decided since the last call.
+    pub fn take_kg_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.kg_actions)
     }
 
     /// Orders decided since the last call, to sign (sim only).
@@ -1456,7 +1482,7 @@ impl Engine {
             p.pnl = Some(pnl_pm + kalshi_leg(p.hedge.as_ref(), p.up, outcome, kalshi));
             settled.push(p.clone());
         }
-        self.kg_resolved(asset, open, outcome, t_ns);
+        self.kg_resolved(asset, open, outcome, kalshi, t_ns);
         self.study_resolved(asset, open, outcome, kalshi, t_ns);
         let (done, keep): (Vec<ShadowPos>, Vec<ShadowPos>) =
             std::mem::take(&mut self.p.shadows).into_iter().partition(|p| p.asset == asset && p.open == open);
@@ -1612,6 +1638,11 @@ impl Engine {
             "day_pnl": r4(self.p.realized.get(&today).copied().unwrap_or(0.0)),
             "open_positions": self.p.positions.iter().filter(|p| p.outcome.is_none()).count(),
             "kg_open": self.p.kg.iter().filter(|p| p.variant.is_empty()).count(),
+            "kg_live": self.cfg.kg.live,
+            "kg_halt": self.p.kg_halt.as_ref().map(|h| json!({"day": h.day, "reason": h.reason, "sticky": h.sticky})),
+            "kg_halted": self.cfg.kg.live && self.kg_halted(t_ns),
+            "kg_day_pnl": r4(self.p.kg_realized.get(&today).copied().unwrap_or(0.0)),
+            "kg_open_cost": r4(self.kg_open_cost()),
             "open_cost": r4(self.open_cost()),
             "halted": self.halted(t_ns), "killed": self.killed,
             "windows": self.windows.len(),
@@ -2444,10 +2475,89 @@ mod tests {
         let recs = e.take_records();
         assert!(!kinds(&recs, "kg_shadow_exit").is_empty());
         assert!(kinds(&recs, "kg_exit").is_empty());
-        e.kg_resolved("BTC", OPEN, "yes", t + 20 * 60 * NS);
+        e.kg_resolved("BTC", OPEN, "yes", None, t + 20 * 60 * NS);
         let st = kinds(&e.take_records(), "kg_shadow_settle");
         assert_eq!(st.len(), 1);
         assert!(e.p.kg.is_empty());
+    }
+
+    fn kg_live_engine(extra: &[(&str, &str)]) -> Engine {
+        let mut kv = vec![("PK_EG_KG", "yes"), ("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"),
+                          ("PK_EG_KG_LIVE", "yes"), ("PK_EG_KG_LIVE_CONFIRM", "yes"), ("POLY_PRIVATE_KEY", "0xabc"),
+                          ("POLY_FUNDER", "0xdef"), ("POLY_SIGNATURE_TYPE", "3"), ("KALSHI_TRADE_KEY_ID", "tk"),
+                          ("KALSHI_TRADE_KEY_PATH", "/t.pem"), ("PK_EG_KG_MAX_OPEN_COST_USD", "25")];
+        kv.extend_from_slice(extra);
+        let mut e = Engine::new(cfg_with(&kv), Persisted::default());
+        e.set_window(window(), OPEN * NS);
+        e
+    }
+
+    #[test]
+    fn kg_live_sends_a_capped_entry_hedges_its_fill_on_kalshi_and_settles_both_legs() {
+        let mut e = kg_live_engine(&[]);
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        assert_eq!(kinds(&e.take_records(), "kg_decision")[0]["mode"], "live");
+        // $5 for both legs: limit 0.54 + No at 0.41 = 0.95 a share → 5.26 shares; nothing paper.
+        let acts = e.take_kg_actions();
+        let Action::KgEnter { id, limit, shares, .. } = acts[0].clone() else { panic!("{acts:?}") };
+        assert_eq!((limit, shares), (0.54, 5.26));
+        assert!(e.take_sign_requests().is_empty());
+        assert!((e.kg_open_cost() - 0.54 * 5.26).abs() < 1e-9);
+        // The fill is booked and hedged: an Up position buys No = sells YES at ≥ 0.59.
+        e.on_kg_live(id, LiveResult { shares: 5.26, usd: 5.26 * 0.53, ..Default::default() }, t + 60_000_000);
+        let recs = e.take_records();
+        assert_eq!(kinds(&recs, "kg_fill")[0]["mode"], "live");
+        let acts = e.take_kg_actions();
+        let Action::KgHedge { bid, yes_price, count, ref ticker, .. } = acts[0] else { panic!("{acts:?}") };
+        assert_eq!((bid, ticker.as_str(), count), (false, "KX", 5.26));
+        assert!((yes_price - 0.59).abs() < 1e-9);
+        let f = crate::kalshi_trade::KFill { got: 5.26, yes_avg: Some(0.59), fee: 0.09, ..Default::default() };
+        e.on_kg_hedge(id, false, 5.26, f, t + 120_000_000);
+        let h = e.p.kg[0].hedge.unwrap();
+        assert!((h.usd - 5.26 * 0.41).abs() < 1e-9 && !e.kg_halted(t));
+        // Held to settlement: the 2 s exit is paper only.
+        e.fills_due(t + 3 * NS);
+        assert!(kinds(&e.take_records(), "kg_exit").iter().all(|x| x["traded"] == false));
+        e.kg_resolved("BTC", OPEN, "yes", Some("yes"), t + 20 * 60 * NS);
+        let st = kinds(&e.take_records(), "kg_settle");
+        let p = st[0]["pnl"].as_f64().unwrap();
+        let pm_fee = taker_fee(0.53, 5.26, 0.05, 1.0);
+        let want = 5.26 - 5.26 * 0.53 - pm_fee - 5.26 * 0.41 - 0.09;
+        assert!((p - want).abs() < 1e-3, "{p} vs {want}");
+        assert_eq!(st[0]["live"], true);
+        assert!(e.p.kg_realized.values().sum::<f64>() > 0.0);
+    }
+
+    #[test]
+    fn kg_live_halts_on_a_kalshi_error_and_on_the_day_loss() {
+        let mut e = kg_live_engine(&[("PK_EG_KG_DAY_LOSS_USD", "1")]);
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        let Action::KgEnter { id, .. } = e.take_kg_actions()[0].clone() else { panic!() };
+        e.on_kg_live(id, LiveResult { shares: 5.26, usd: 5.26 * 0.53, ..Default::default() }, t);
+        let _ = e.take_kg_actions();
+        // An unhedged loss beyond the day's limit stops entries for the day.
+        e.on_kg_hedge(id, false, 5.26, crate::kalshi_trade::KFill::default(), t);
+        assert!(!e.kg_halted(t));
+        e.kg_resolved("BTC", OPEN, "no", Some("no"), t + 20 * 60 * NS);
+        assert!(e.kg_halted(t + 20 * 60 * NS));
+        assert!(!e.p.kg_halt.as_ref().unwrap().sticky);
+        // A Kalshi order error stops them until cleared by hand.
+        let mut e = kg_live_engine(&[]);
+        let err = crate::kalshi_trade::KFill { error: Some("insufficient_balance: {}".into()), ..Default::default() };
+        e.on_kg_hedge(1, true, 5.0, err, t);
+        assert!(e.kg_halted(t + 2 * 86_400 * NS));
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        assert!(e.take_kg_actions().is_empty());
     }
 
     #[test]

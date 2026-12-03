@@ -62,7 +62,7 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
   <section><h2>Cumulative P&amp;L</h2><p class="muted" id="chart-note"></p><div class="chart" id="chart"></div></section>
   <section><h2>Recent decisions</h2><p class="muted" id="recent-note"></p><div id="recent"></div></section>
   <section id="sim-sec" hidden><h2>Order path (simulation)</h2><p class="muted">Every decision's order is signed with the real wallet and never sent. Post-only probe orders that cannot fill (far under the bid, cancelled at once) time the round trip to Polymarket. A paper fill lands at decision + sign + round trip + the venue's taker hold, against the book then. Kalshi-lead decisions are also filled at the old fixed latency, for comparison.</p><dl id="sim-kpi"></dl></section>
-  <section><h2>Kalshi lead (the Polymarket US pattern)</h2><p class="muted" id="kg-note"></p><dl id="kg-kpi"></dl><h3>Shadow: limit at the ask + 3¢ (≥ 2¢ edge kept)</h3><p class="muted">Same decisions, size, arrival and exits as the traded order, paper only; not part of the pre-registered read or the open-cost cap.</p><dl id="kg-shadow"></dl><div id="kg"></div><h3>Why windows did not trade, last 24 hours</h3><div id="kg-gates"></div></section>
+  <section><h2>Kalshi lead (the Polymarket US pattern)</h2><p class="muted" id="kg-note"></p><div id="kg-live-box" hidden><h3>LIVE: real orders, hedged on Kalshi, held to settlement</h3><dl id="kg-live"></dl></div><dl id="kg-kpi"></dl><h3>Shadow: limit at the ask + 3¢ (≥ 2¢ edge kept)</h3><p class="muted">Same decisions, size, arrival and exits as the traded order, paper only; not part of the pre-registered read or the open-cost cap.</p><dl id="kg-shadow"></dl><div id="kg"></div><h3>Why windows did not trade, last 24 hours</h3><div id="kg-gates"></div></section>
   <section><h2>Sizing rules and Kalshi hedge</h2><p class="muted" id="study-note"></p>
     <p><label>Strategy <select id="study-strat"></select></label></p>
     <h3>Sizing (Polymarket only)</h3><div id="study-size"></div>
@@ -295,6 +295,18 @@ function render(s) {
     ["Settled", String(kg.settled ?? 0)],
     ["Triggered by", Object.entries(kg.triggers || {}).map(([k, n]) => `${k} ${n}`).join(", ") || "—"],
   ]);
+  const kl = kg.live || {};
+  $("kg-live-box").hidden = !live.kg_live;
+  if (live.kg_live) {
+    const halt = live.kg_halt;
+    pairs("kg-live", [
+      ["State", live.kg_halted ? `HALTED: ${halt ? halt.reason : "?"}${halt && halt.sticky ? " (clear by hand)" : " (until the next UTC day)"}` : "trading"],
+      ["Today (settled, both legs)", usd(live.kg_day_pnl)],
+      ["Open cost now", usd(live.kg_open_cost)],
+      ["Kalshi hedges", `${kl.hedges_sent ?? 0} sent · ${fx(kl.contracts_got, 2)} of ${fx(kl.contracts_wanted, 2)} contracts filled · not sent: ${Object.entries(kl.hedges_skipped || {}).map(([k, n]) => `${k} ${n}`).join(", ") || "none"}`],
+      ["Hedge errors", `${kl.hedge_errors ?? 0}${kl.last_error ? " · last: " + kl.last_error : ""}`],
+    ]);
+  }
   const sh = kg.shadow || {}, shRow = (l) => (sh.rows || []).find((r) => r.label === l) || {};
   const shTxt = (r) => r.n ? `${usd(r.pnl)} · ${cents(r.net_c)}/share · t ${sg(r.t, 2)} · ${r.n}` : "—";
   pairs("kg-shadow", [

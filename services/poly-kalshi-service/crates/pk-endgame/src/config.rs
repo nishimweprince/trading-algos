@@ -204,6 +204,17 @@ pub struct KgConfig {
     pub exit_ms: i64,
     pub probe_ms: Vec<i64>,
     pub max_open_cost_usd: f64,
+    /// Live (`PK_EG_KG_LIVE=yes` + `PK_EG_KG_LIVE_CONFIRM=yes`): real FAK buys
+    /// on Polymarket, each fill hedged on Kalshi (IOC) and held to settlement.
+    /// Everything else (the endgame rule, the study, the shadow) stays paper.
+    pub live: bool,
+    /// Live: the most one trade may cost, Polymarket and Kalshi legs together.
+    pub trade_usd: f64,
+    /// Live: kg entries stop for the UTC day once its settled P&L is this far down.
+    pub day_loss_usd: f64,
+    /// Live: the Kalshi key that trades (the feed keeps `KALSHI_API_KEY_ID`).
+    pub trade_key_id: Option<String>,
+    pub trade_key_path: Option<PathBuf>,
 }
 
 impl Config {
@@ -307,6 +318,11 @@ impl Config {
                     v
                 },
                 max_open_cost_usd: e.num("PK_EG_KG_MAX_OPEN_COST_USD", 50.0)?,
+                live: matches!(e.or("PK_EG_KG_LIVE", "no").to_lowercase().as_str(), "yes" | "true" | "1" | "on"),
+                trade_usd: e.num("PK_EG_KG_TRADE_USD", 5.0)?,
+                day_loss_usd: e.num("PK_EG_KG_DAY_LOSS_USD", 10.0)?,
+                trade_key_id: e.get("KALSHI_TRADE_KEY_ID"),
+                trade_key_path: e.get("KALSHI_TRADE_KEY_PATH").map(|p| expand(&p)),
             },
             study: StudyConfig {
                 on: !matches!(e.or("PK_EG_STUDY", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
@@ -380,6 +396,26 @@ impl Config {
             anyhow::ensure!(0.0 < c.kg.min_edge && c.kg.min_edge < c.kg.max_edge, "need 0 < PK_EG_KG_MIN_EDGE < PK_EG_KG_MAX_EDGE");
             anyhow::ensure!(0.0 < c.kg.min_px && c.kg.min_px < c.kg.max_px && c.kg.max_px < 1.0, "need 0 < KG_MIN_PX < KG_MAX_PX < 1");
             anyhow::ensure!(c.kg.exit_ms > 0 && c.kg.shares >= 5.0, "PK_EG_KG_EXIT_MS > 0 and PK_EG_KG_SHARES ≥ 5");
+            if c.kg.live {
+                anyhow::ensure!(
+                    e.get("PK_EG_KG_LIVE_CONFIRM").as_deref() == Some("yes"),
+                    "PK_EG_KG_LIVE=yes needs PK_EG_KG_LIVE_CONFIRM=yes"
+                );
+                anyhow::ensure!(c.mode == Mode::Paper, "PK_EG_KG_LIVE trades kg alone: keep PK_EG_MODE=paper");
+                anyhow::ensure!(c.private_key.is_some(), "PK_EG_KG_LIVE needs POLY_PRIVATE_KEY");
+                anyhow::ensure!(c.signature_type <= 3, "POLY_SIGNATURE_TYPE must be 0..=3");
+                anyhow::ensure!(c.signature_type == 0 || c.funder.is_some(), "POLY_SIGNATURE_TYPE={} needs POLY_FUNDER", c.signature_type);
+                anyhow::ensure!(
+                    c.kg.trade_key_id.is_some() && c.kg.trade_key_path.is_some(),
+                    "PK_EG_KG_LIVE hedges on Kalshi: set KALSHI_TRADE_KEY_ID and KALSHI_TRADE_KEY_PATH"
+                );
+                anyhow::ensure!(c.kg.trade_usd >= 1.0 && c.kg.trade_usd <= 50.0, "PK_EG_KG_TRADE_USD must be in [1, 50]");
+                anyhow::ensure!(c.kg.day_loss_usd > 0.0, "PK_EG_KG_DAY_LOSS_USD must be positive");
+                anyhow::ensure!(
+                    c.kg.max_open_cost_usd >= c.kg.trade_usd && c.kg.max_open_cost_usd <= 200.0,
+                    "PK_EG_KG_MAX_OPEN_COST_USD must be in [PK_EG_KG_TRADE_USD, 200]"
+                );
+            }
             anyhow::ensure!(
                 pk_core::hedge::RULES.contains(&c.kg.size.as_str()),
                 "PK_EG_KG_SIZE={} is not one of {:?}",
@@ -551,6 +587,25 @@ mod tests {
         let mut bad = key.to_vec();
         bad.push(("PK_EG_KG_SIZE", "kelly_x"));
         assert!(Config::from_vars(vars(&bad)).is_err());
+    }
+
+    #[test]
+    fn kg_live_needs_its_confirm_the_wallet_and_a_kalshi_trade_key() {
+        let base = [("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"), ("PK_EG_KG", "yes"), ("PK_EG_KG_LIVE", "yes")];
+        assert!(Config::from_vars(vars(&base)).unwrap_err().to_string().contains("PK_EG_KG_LIVE_CONFIRM"));
+        let mut v = base.to_vec();
+        v.push(("PK_EG_KG_LIVE_CONFIRM", "yes"));
+        assert!(Config::from_vars(vars(&v)).unwrap_err().to_string().contains("POLY_PRIVATE_KEY"));
+        v.extend([("POLY_PRIVATE_KEY", "0xabc"), ("POLY_FUNDER", "0xdef"), ("POLY_SIGNATURE_TYPE", "3")]);
+        assert!(Config::from_vars(vars(&v)).unwrap_err().to_string().contains("KALSHI_TRADE_KEY_ID"));
+        v.extend([("KALSHI_TRADE_KEY_ID", "tk"), ("KALSHI_TRADE_KEY_PATH", "/t.pem"), ("PK_EG_KG_MAX_OPEN_COST_USD", "25")]);
+        let c = Config::from_vars(vars(&v)).unwrap();
+        assert!(c.kg.live && c.mode == Mode::Paper);
+        assert_eq!((c.kg.trade_usd, c.kg.day_loss_usd, c.kg.max_open_cost_usd), (5.0, 10.0, 25.0));
+        let mut big = v.clone();
+        big.push(("PK_EG_KG_TRADE_USD", "100"));
+        assert!(Config::from_vars(vars(&big)).is_err());
+        assert!(!Config::from_vars(vars(&base[..3])).unwrap().kg.live);
     }
 
     #[test]

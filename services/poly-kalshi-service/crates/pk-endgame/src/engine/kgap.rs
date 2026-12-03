@@ -33,6 +33,23 @@
 //! P&L compare directly with the traded order's on the same decisions.
 
 use super::*;
+use pk_core::hedge::{Hedge, hedge_walk};
+
+/// Why live Kalshi-lead entries stopped.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KgHalt {
+    pub day: String,
+    pub reason: String,
+    /// An order error: stays until cleared by hand (a day loss clears next day).
+    pub sticky: bool,
+}
+
+/// Polymarket errors in a row that stop live entries.
+const PM_ERRORS_HALT: u32 = 3;
+
+fn floor2(x: f64) -> f64 {
+    ((x * 100.0) + 1e-9).floor() / 100.0
+}
 
 /// The shadow variant: limit = ask + this, ...
 const SHADOW: &str = "ask3";
@@ -74,6 +91,12 @@ pub struct KgPos {
     /// "" for the traded order, else the shadow's name.
     #[serde(default)]
     pub variant: String,
+    /// Live: a real Polymarket fill, held to settlement (its exits are paper).
+    #[serde(default)]
+    pub live: bool,
+    /// Live: what the Kalshi hedge got (`None` until it answers, or none sent).
+    #[serde(default)]
+    pub hedge: Option<Hedge>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -151,9 +174,30 @@ const LATE_MS: i64 = 5_000;
 
 impl Engine {
     pub(super) fn kg_open_cost(&self) -> f64 {
-        let held: f64 =
-            self.p.kg.iter().filter(|p| p.variant.is_empty() && !p.due.is_empty()).map(|p| p.usd + p.fee).sum();
+        let held: f64 = self
+            .p
+            .kg
+            .iter()
+            .filter(|p| p.variant.is_empty() && (p.live || !p.due.is_empty()))
+            .map(|p| p.usd + p.fee + p.hedge.as_ref().map_or(0.0, |h| h.usd + h.fee))
+            .sum();
         held + self.kg_pending.iter().filter(|o| o.variant.is_empty()).map(|o| o.limit * o.shares).sum::<f64>()
+            + self.kg_inflight.values().map(|o| o.limit * o.shares).sum::<f64>()
+    }
+
+    /// Live: are kg entries stopped now?
+    pub(super) fn kg_halted(&self, t_ns: i64) -> bool {
+        self.p.kg_halt.as_ref().is_some_and(|h| h.sticky || h.day == day_of(t_ns / NS))
+    }
+
+    fn kg_halt(&mut self, reason: String, sticky: bool, t_ns: i64) {
+        if self.p.kg_halt.as_ref().is_some_and(|h| h.sticky) {
+            return;
+        }
+        let h = KgHalt { day: day_of(t_ns / NS), reason, sticky };
+        self.record(t_ns, "kg_halt", json!({"day": h.day, "reason": h.reason, "sticky": sticky, "epoch": self.cfg.epoch}));
+        self.p.kg_halt = Some(h);
+        self.dirty = true;
     }
 
     /// Evaluates the Kalshi-lead rule on asset `i`'s live window.
@@ -173,6 +217,10 @@ impl Engine {
         let gate = |e: &mut Self, why: &'static str| e.wstate.entry((i, open)).or_default().kg_gate = Some(why);
         if self.wstate.get(&(i, open)).is_some_and(|s| s.kg_entered) {
             return gate(self, "entries_done");
+        }
+        let live = kg.live;
+        if live && self.kg_halted(t_ns) {
+            return gate(self, "kg_halted");
         }
         let poly_silence_ms = (t_ns - self.poly_last_frame_ns) / 1_000_000;
         if poly_silence_ms > self.cfg.max_poly_silence_ms {
@@ -224,11 +272,20 @@ impl Engine {
         let limit = floor_to((ask + self.cfg.limit_offset).min(cap), tick).max(ask);
         let shadow_limit = floor_to((ask + SHADOW_OFFSET).min(fair - fee - SHADOW_MIN_NET), tick).max(ask);
         let max_open_cost = kg.max_open_cost_usd;
-        let (shares, size_target) = self.kg_size(i, open, up, ask + fee, fair, t_ns);
+        let (mut shares, size_target) = self.kg_size(i, open, up, ask + fee, fair, t_ns);
+        // Live: both legs of one trade within PK_EG_KG_TRADE_USD; a fill must be hedgeable.
+        let mut leg_cost = limit;
+        if live {
+            let Some(k_top) = self.hedge_book(i, open, up, t_ns).and_then(|(lv, _)| lv.first().map(|l| l.0)) else {
+                return gate(self, "no_hedge_book");
+            };
+            leg_cost = limit + k_top;
+            shares = shares.min(floor2(kg.trade_usd / leg_cost));
+        }
         if shares < 5.0 - 1e-9 {
             return gate(self, "size_min");
         }
-        if self.kg_open_cost() + limit * shares > max_open_cost + 1e-9 {
+        if self.kg_open_cost() + leg_cost * shares > max_open_cost + 1e-9 {
             return gate(self, "max_open_cost");
         }
         let Some(book) = self.books.get(w.token(up)) else { return };
@@ -252,14 +309,17 @@ impl Engine {
                    "trigger": trigger, "kalshi_bid": r4(kq.bid), "kalshi_ask": r4(kq.ask), "kalshi_side": r4(fair),
                    "kalshi_age_ms": kq.age_ms, "ask": ask, "bid": bid, "fee": r6(fee), "edge": r6(edge),
                    "limit": r4(limit), "shares": shares, "book_age_ms": book_age_ms, "poly_silence_ms": poly_silence_ms,
-                   "instant_shares": r4(instant.0), "instant_usd": r4(instant.1), "epoch": self.cfg.epoch, "mode": "paper",
+                   "instant_shares": r4(instant.0), "instant_usd": r4(instant.1), "epoch": self.cfg.epoch,
+                   "mode": if live { "live" } else { "paper" },
                    "size_rule": self.cfg.kg.size, "size_target": r4(size_target), "lat": self.lat_json(),
                    "shadow": {"name": SHADOW, "limit": r4(shadow_limit)}}),
         );
         // The study sizes every rule itself; its flat rule stays the configured share count.
         self.study_open("kg", id, i, open, up, limit, fair, ask + fee, self.cfg.kg.shares, t_ns);
         let token = w.token(up).to_owned();
-        self.want_sign("kg", id, &token, limit, shares);
+        if !live {
+            self.want_sign("kg", id, &token, limit, shares);
+        }
         if self.sim.on {
             self.kg_ref.push(KgRef {
                 id,
@@ -272,7 +332,7 @@ impl Engine {
                 at_ns: t_ns + paper_latency_ns,
             });
         }
-        self.kg_pending.push(KgOrder {
+        let order = KgOrder {
             id,
             asset: i,
             open,
@@ -284,7 +344,13 @@ impl Engine {
             decision_ns: t_ns,
             fill_at_ns: t_ns + fill_delay_ns,
             variant: "",
-        });
+        };
+        if live {
+            self.kg_actions.push(Action::KgEnter { id, asset: w.asset.clone(), token: order.token.clone(), limit, shares });
+            self.kg_inflight.insert(id, order);
+        } else {
+            self.kg_pending.push(order);
+        }
         self.kg_pending.push(KgOrder {
             id,
             asset: i,
@@ -388,15 +454,128 @@ impl Engine {
             exits: Vec::new(),
             epoch: self.cfg.epoch.clone(),
             variant: o.variant.to_owned(),
+            live: false,
+            hedge: None,
         });
         self.dirty = true;
+    }
+
+    /// Live: the Polymarket order's result. A fill is booked and hedged on
+    /// Kalshi at once, level by level while each contract still locks the
+    /// minimum (the study's hedge at the fill); the rest stays unhedged.
+    pub fn on_kg_live(&mut self, id: u64, r: LiveResult, t_ns: i64) {
+        let Some(o) = self.kg_inflight.remove(&id) else { return };
+        let Some(w) = self.windows.get(&(o.asset, o.open)).cloned() else { return };
+        let fee = if r.shares > 0.0 { taker_fee(r.usd / r.shares, r.shares, w.fee_rate, w.fee_exponent) } else { 0.0 };
+        let body = json!({"id": id, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" },
+                          "mode": "live", "limit": r4(o.limit), "shares": r4(r.shares), "usd": r4(r.usd), "fee": r6(fee),
+                          "avg": if r.shares > 0.0 { r4(r.usd / r.shares) } else { Value::Null },
+                          "order_id": r.order_id, "error": r.error, "ack_us": r.ack_us,
+                          "held_ms": (t_ns - o.decision_ns) / 1_000_000, "epoch": self.cfg.epoch, "variant": ""});
+        if r.error.is_some() && r.shares <= 1e-9 {
+            self.kg_pm_errors += 1;
+            if self.kg_pm_errors >= PM_ERRORS_HALT {
+                self.kg_halt(format!("polymarket: {} errors in a row, last {}", self.kg_pm_errors, r.error.clone().unwrap_or_default()), true, t_ns);
+            }
+        } else {
+            self.kg_pm_errors = 0;
+        }
+        if r.shares <= 1e-9 {
+            self.record(t_ns, "kg_no_fill", body);
+            return;
+        }
+        self.record(t_ns, "kg_fill", body);
+        let mut due: Vec<i64> = self.cfg.kg.probe_ms.iter().copied().chain([self.cfg.kg.exit_ms]).collect();
+        due.sort_unstable();
+        due.dedup();
+        self.p.kg.push(KgPos {
+            id,
+            asset: w.asset.clone(),
+            open: o.open,
+            up: o.up,
+            token: o.token.clone(),
+            shares: r.shares,
+            usd: r.usd,
+            fee,
+            entry_ns: t_ns,
+            edge: o.edge,
+            due,
+            exits: Vec::new(),
+            epoch: self.cfg.epoch.clone(),
+            variant: String::new(),
+            live: true,
+            hedge: None,
+        });
+        self.dirty = true;
+        // The hedge, on Kalshi's book as it stands now.
+        let ticker = w.kalshi_ticker.clone();
+        let book = self.hedge_book(o.asset, o.open, o.up, t_ns);
+        let (Some(ticker), Some((lv, age))) = (ticker, book) else {
+            self.record(t_ns, "kg_hedge", json!({"id": id, "asset": w.asset, "open": o.open, "sent": false, "why": "no_kalshi_book", "epoch": self.cfg.epoch}));
+            return;
+        };
+        let pm_cost = (r.usd + fee) / r.shares;
+        let (rate, min) = (self.cfg.study.kalshi_fee_rate, self.cfg.study.hedge_min_lock);
+        let want = floor2(r.shares);
+        let h = hedge_walk(&lv, want, pm_cost, rate, min);
+        let count = floor2(h.got);
+        if count < 0.01 {
+            self.record(t_ns, "kg_hedge", json!({"id": id, "asset": w.asset, "open": o.open, "sent": false, "why": "no_lock",
+                                                  "pm_cost": r4(pm_cost), "k_top": lv.first().map(|l| r4(l.0)), "epoch": self.cfg.epoch}));
+            return;
+        }
+        // The worst level the walk took: the IOC's limit (a hedge-side price).
+        let mut acc = 0.0;
+        let mut worst = lv[0].0;
+        for &(px, q) in &lv {
+            if acc >= count - 1e-9 {
+                break;
+            }
+            acc += q;
+            worst = px;
+        }
+        // An Up position is hedged by buying No (selling YES at ≥ 1 − worst);
+        // a Down position by buying YES at ≤ worst.
+        let bid = !o.up;
+        let yes_price = if bid { worst } else { 1.0 - worst };
+        self.record(
+            t_ns,
+            "kg_hedge",
+            json!({"id": id, "asset": w.asset, "open": o.open, "sent": true, "ticker": ticker,
+                   "book_side": if bid { "bid" } else { "ask" }, "yes_price": r4(yes_price), "count": count,
+                   "plan_usd": r4(h.usd), "plan_fee": r4(h.fee), "pm_cost": r4(pm_cost),
+                   "plan_lock": r4(1.0 - pm_cost - (h.usd + h.fee) / h.got), "book_age_ms": age, "epoch": self.cfg.epoch}),
+        );
+        self.kg_actions.push(Action::KgHedge { id, ticker, bid, yes_price, count });
+    }
+
+    /// Live: the Kalshi hedge's result. An order error stops live entries.
+    pub fn on_kg_hedge(&mut self, id: u64, bid: bool, want: f64, f: crate::kalshi_trade::KFill, t_ns: i64) {
+        let usd = f.yes_avg.map_or(0.0, |y| f.got * if bid { y } else { 1.0 - y });
+        let h = Hedge { want, got: f.got, usd, fee: f.fee };
+        let asset = self.p.kg.iter().find(|p| p.id == id && p.live).map(|p| (p.asset.clone(), p.open));
+        self.record(
+            t_ns,
+            "kg_hedge_fill",
+            json!({"id": id, "asset": asset.as_ref().map(|a| a.0.clone()), "open": asset.as_ref().map(|a| a.1),
+                   "want": want, "got": r4(f.got), "yes_avg": f.yes_avg.map(r4), "usd": r4(usd), "fee": r4(f.fee),
+                   "order_id": f.order_id, "ack_us": f.ack_us, "error": f.error, "epoch": self.cfg.epoch}),
+        );
+        if let Some(p) = self.p.kg.iter_mut().find(|p| p.id == id && p.live) {
+            p.hedge = Some(h);
+            self.dirty = true;
+        }
+        if let Some(e) = f.error {
+            self.kg_halt(format!("kalshi hedge: {e}"), true, t_ns);
+        }
     }
 
     /// Sells position `n` into the bids at `delay_ms` (paper; each delay is
     /// scored as if the whole position were sold then).
     fn kg_exit(&mut self, n: usize, delay_ms: i64, late: bool, t_ns: i64) {
-        let traded = delay_ms == self.cfg.kg.exit_ms;
         let p = self.p.kg[n].clone();
+        // Live positions are held to settlement; their exits are paper.
+        let traded = !p.live && delay_ms == self.cfg.kg.exit_ms;
         let ai = self.asset_index(&p.asset).unwrap_or(0);
         let (rate, exponent) = self.windows.get(&(ai, p.open)).map_or((0.0, 1.0), |w| (w.fee_rate, w.fee_exponent));
         let book = self.books.get(&p.token);
@@ -421,7 +600,7 @@ impl Engine {
                    "sold": r4(sold), "proceeds": r4(proceeds), "fee": r6(fee),
                    "avg": if sold > 1e-9 { r4(proceeds / sold) } else { Value::Null },
                    "pnl_sold": r4(pnl_sold), "per_share_sold": if sold > 1e-9 { r4(pnl_sold / sold) } else { Value::Null },
-                   "epoch": p.epoch, "variant": p.variant}),
+                   "epoch": p.epoch, "variant": p.variant, "live": p.live}),
         );
         let p = &mut self.p.kg[n];
         p.due.retain(|&d| d != delay_ms);
@@ -430,7 +609,7 @@ impl Engine {
     }
 
     /// Polymarket resolved `asset`'s window at `open`: settle its Kalshi-lead positions.
-    pub(super) fn kg_resolved(&mut self, asset: &str, open: i64, outcome: &str, t_ns: i64) {
+    pub(super) fn kg_resolved(&mut self, asset: &str, open: i64, outcome: &str, kalshi: Option<&str>, t_ns: i64) {
         let (done, keep): (Vec<KgPos>, Vec<KgPos>) =
             std::mem::take(&mut self.p.kg).into_iter().partition(|p| p.asset == asset && p.open == open);
         self.p.kg = keep;
@@ -444,8 +623,19 @@ impl Engine {
             let exits: serde_json::Map<String, Value> =
                 p.exits.iter().map(|x| (x.delay_ms.to_string(), json!({"pnl": r4(exit_pnl(x)), "sold": r4(x.sold)}))).collect();
             let traded = p.exits.iter().find(|x| x.traded);
-            let pnl = traded.map_or(hold, exit_pnl);
+            // Live: held to settlement with its Kalshi hedge (settled on Kalshi's own outcome).
+            let k_leg = kalshi_leg(p.hedge.as_ref(), p.up, outcome, kalshi);
+            let pnl = if p.live { hold + k_leg } else { traded.map_or(hold, exit_pnl) };
             self.dirty = true;
+            if p.live {
+                let day = day_of(t_ns / NS);
+                let d = self.p.kg_realized.entry(day.clone()).or_default();
+                *d += pnl;
+                let today = *d;
+                if today <= -self.cfg.kg.day_loss_usd {
+                    self.kg_halt(format!("day loss {today:.2} ≤ −{:.2}", self.cfg.kg.day_loss_usd), false, t_ns);
+                }
+            }
             self.record(
                 t_ns,
                 kg_type(&p.variant, "settle"),
@@ -453,7 +643,8 @@ impl Engine {
                        "outcome": outcome, "won": won, "shares": r4(p.shares), "cost": r4(cost), "edge": r6(p.edge),
                        "pnl": r4(pnl), "per_share": r4(pnl / p.shares.max(1e-9)),
                        "sold": traded.map(|x| r4(x.sold)), "hold_pnl": r4(hold), "exits": exits, "epoch": p.epoch,
-                       "variant": p.variant}),
+                       "variant": p.variant, "live": p.live, "kalshi": kalshi, "k_leg": r4(k_leg),
+                       "hedge": p.hedge.as_ref().map(|h| json!({"want": h.want, "got": r4(h.got), "usd": r4(h.usd), "fee": r4(h.fee)}))}),
             );
         }
     }

@@ -18,6 +18,7 @@
 
 mod config;
 mod engine;
+mod kalshi_trade;
 mod live;
 mod model;
 mod summary;
@@ -37,7 +38,7 @@ use serde_json::Value;
 
 use crate::config::{Config, Exec as ExecMode, Mode};
 use crate::engine::{Action, Engine, NS, Persisted, SignReq, WINDOW_S, WindowInfo};
-use crate::live::{Exec, SimExec};
+use crate::live::{Exec, KgExec, SimExec};
 /// Wall-clock nanoseconds.
 pub fn now_ns() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0)
@@ -58,6 +59,9 @@ struct Args {
 enum Cmd {
     Run,
     Check,
+    /// Live Kalshi lead: Kalshi balance and one IOC that cannot fill (YES bid
+    /// at 1¢ on a market whose YES ask is at least 5¢), plus Polymarket cash.
+    CheckKalshi,
 }
 
 /// A socket frame, queued by the feed's reader and applied by one task, so
@@ -73,6 +77,8 @@ struct App {
     engine: Mutex<Engine>,
     journal: Mutex<JsonlDaily>,
     exec: Option<Arc<Exec>>,
+    /// Live Kalshi lead: Polymarket entries and Kalshi hedges.
+    kg_exec: Option<Arc<KgExec>>,
     /// Sim: decisions' orders to sign (never sent).
     sign_tx: Option<tokio::sync::mpsc::UnboundedSender<SignReq>>,
     discovery: Discovery,
@@ -229,7 +235,9 @@ impl App {
                 for &i in &touched {
                     e.evaluate_kg(i, t, "book");
                 }
-                let mut acts: Vec<_> = s_touched.difference(&touched).filter_map(|&i| e.evaluate_now(i, t, "spot")).collect();
+                // Live Kalshi-lead orders first: they are the latency-sensitive ones.
+                let mut acts = e.take_kg_actions();
+                acts.extend(s_touched.difference(&touched).filter_map(|&i| e.evaluate_now(i, t, "spot")));
                 acts.extend(touched.into_iter().filter_map(|i| e.evaluate_now(i, t, "book")));
                 acts
             };
@@ -239,6 +247,10 @@ impl App {
 
     fn dispatch(self: &Arc<Self>, actions: Vec<Action>) {
         for a in actions {
+            if matches!(a, Action::KgEnter { .. } | Action::KgHedge { .. }) {
+                self.dispatch_kg(a);
+                continue;
+            }
             let Some(exec) = self.exec.clone() else { continue };
             let app = self.clone();
             tokio::spawn(async move {
@@ -252,10 +264,40 @@ impl App {
                         let r = exec.redeem(&condition_id).await.map_err(|e| format!("{e:#}"));
                         app.engine.lock().on_redeemed(&condition_id, r, now_ns());
                     }
+                    Action::KgEnter { .. } | Action::KgHedge { .. } => {}
                 }
                 app.flush();
             });
         }
+    }
+
+    /// Live Kalshi lead: the Polymarket entry, then (from its fill) the Kalshi hedge.
+    fn dispatch_kg(self: &Arc<Self>, a: Action) {
+        let Some(kx) = self.kg_exec.clone() else { return };
+        let app = self.clone();
+        tokio::spawn(async move {
+            match a {
+                Action::KgEnter { id, asset, token, limit, shares } => {
+                    let r = kx.enter(&token, limit, shares).await;
+                    tracing::warn!(id, asset, shares = r.shares, usd = r.usd, error = ?r.error, "kg_live_ack");
+                    let next = {
+                        let mut e = app.engine.lock();
+                        e.on_kg_live(id, r, now_ns());
+                        e.take_kg_actions()
+                    };
+                    app.flush();
+                    app.dispatch(next);
+                }
+                Action::KgHedge { id, ticker, bid, yes_price, count } => {
+                    let cid = format!("eg-{id}-{}", now_ns() / 1_000_000);
+                    let f = kx.kalshi.ioc(&ticker, bid, yes_price, count, &cid).await;
+                    tracing::warn!(id, ticker, got = f.got, error = ?f.error, ack_us = f.ack_us, "kg_hedge_ack");
+                    app.engine.lock().on_kg_hedge(id, bid, count, f, now_ns());
+                    app.flush();
+                }
+                _ => {}
+            }
+        });
     }
 
     async fn discover(&self, assets: &[String]) {
@@ -342,6 +384,7 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&cfg.state_dir)?;
     match args.cmd.unwrap_or(Cmd::Run) {
         Cmd::Check => check(cfg).await,
+        Cmd::CheckKalshi => check_kalshi(cfg).await,
         Cmd::Run => run(cfg).await,
     }
 }
@@ -463,6 +506,31 @@ async fn check(cfg: Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn check_kalshi(cfg: Config) -> anyhow::Result<()> {
+    anyhow::ensure!(cfg.kg.live, "check-kalshi is for PK_EG_KG_LIVE=yes settings");
+    println!("geoblock: allowed from {}", geoblock_ok(&cfg.geo_allow).await?);
+    let kx = KgExec::connect(&cfg).await?;
+    println!("Polymarket: authenticated; cash {:.2} pUSD", kx.cash().await?);
+    println!("Kalshi: balance ${:.2}", kx.kalshi.balance().await?);
+    // A live BTC window's Kalshi market; an IOC YES bid at 1¢ cannot fill while the YES ask is ≥ 5¢.
+    let discovery = Discovery::new(&cfg.gamma_url, &cfg.kalshi_rest_url);
+    let now = now_ns() / NS;
+    let open = now - now.rem_euclid(WINDOW_S);
+    let m = discovery.kalshi_market("BTC", open).await?.ok_or_else(|| anyhow::anyhow!("no Kalshi BTC market for the window at {open}"))?;
+    let ticker = m.get("ticker").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("no ticker in {m}"))?.to_owned();
+    let px = |k: &str| match m.get(k) {
+        Some(Value::String(s)) => s.parse::<f64>().ok(),
+        Some(v) => v.as_f64(),
+        None => None,
+    };
+    let yes_ask = px("yes_ask_dollars").or_else(|| px("yes_ask").map(|c| c / 100.0));
+    anyhow::ensure!(yes_ask.is_some_and(|a| a >= 0.05), "{ticker}: YES ask {yes_ask:?} is under 5¢ (or unknown): a 1¢ bid could fill, retry later");
+    let f = kx.kalshi.ioc(&ticker, true, 0.01, 1.0, &format!("eg-check-{now}")).await;
+    println!("IOC YES bid 1 @ 0.01 on {ticker}: got {} fee {:.4} ack {} µs error {:?}", f.got, f.fee, f.ack_us, f.error);
+    anyhow::ensure!(f.error.is_none(), "the Kalshi order was refused");
+    Ok(())
+}
+
 async fn run(cfg: Config) -> anyhow::Result<()> {
     let state_path = cfg.state_dir.join("state.json");
     let persisted = load_state(&state_path)?;
@@ -487,11 +555,26 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     } else {
         None
     };
+    // Live Kalshi lead: real entries and hedges (everything else stays paper).
+    let kg_exec = if cfg.kg.live {
+        let country = geoblock_ok(&cfg.geo_allow).await?;
+        let k = Arc::new(KgExec::connect(&cfg).await?);
+        let (pm, ks) = (k.cash().await?, k.kalshi.balance().await?);
+        tracing::warn!(country, pm_cash = pm, kalshi_cash = ks, trade_usd = cfg.kg.trade_usd,
+                       max_open = cfg.kg.max_open_cost_usd, day_loss = cfg.kg.day_loss_usd, size = cfg.kg.size,
+                       "pk-endgame kg LIVE: real Polymarket entries, hedged on Kalshi, held to settlement");
+        anyhow::ensure!(pm >= cfg.kg.trade_usd && ks >= cfg.kg.trade_usd,
+                        "kg live needs at least PK_EG_KG_TRADE_USD on each venue (Polymarket {pm:.2}, Kalshi {ks:.2})");
+        Some(k)
+    } else {
+        None
+    };
     let (sign_tx, sign_rx) = tokio::sync::mpsc::unbounded_channel::<SignReq>();
     let app = Arc::new(App {
         engine: Mutex::new(Engine::new(cfg.clone(), persisted)),
         journal: Mutex::new(JsonlDaily::new(cfg.state_dir.join("journal"))),
         exec,
+        kg_exec,
         sign_tx: sim.as_ref().map(|_| sign_tx),
         discovery: Discovery::new(&cfg.gamma_url, &cfg.kalshi_rest_url),
         summary: Mutex::new(Summary::load(&cfg.state_dir.join("journal"), &cfg.epoch)),

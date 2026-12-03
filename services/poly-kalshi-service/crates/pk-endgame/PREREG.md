@@ -234,6 +234,36 @@ shadow's fill rate, and its 2 s exit and hold P&L both on all its fills and
 on the fills from decisions the traded order missed. Adopting it would be
 a rule change and a new epoch with its own pre-registered read.
 
+## Epoch 6: Kalshi lead LIVE, hedged on Kalshi, held to settlement (registered 2026-12-03, before going live)
+
+Owner's call: test the Kalshi-lead rule with real money at small size, hedged
+on Kalshi from the first trade. Same host (Dublin), same decision rule as
+epoch 5; stats reset (epoch 5 archived).
+
+- **Entry:** the kg decision unchanged; a real FAK buy on Polymarket at the
+  ask + 1¢ (capped at the kg net edge).
+- **Size:** `kelly_cal`, seeded with Buffalo's kg fit (n 196, β ≈ 0.81; the
+  Dublin epoch 5 fit, n 21, was negative and would size every trade at 0),
+  then capped so both legs cost at most **$5** (Polymarket's 5-share minimum
+  makes most trades 5–5.3 shares). Total open cost ≤ **$25**.
+- **Hedge:** right after the fill, an IOC on Kalshi for the opposite side,
+  level by level while each contract locks ≥ 1¢ after both fees (the study's
+  hedge at the fill); what does not lock stays unhedged.
+- **Exit:** none: both legs held to settlement (Polymarket redeems itself,
+  Kalshi settles on its own outcome). The 1/2/5/10 s exits stay paper.
+- **Stops:** entries halt for the UTC day once settled live P&L ≤ −$10; any
+  Kalshi order error, or 3 Polymarket order errors in a row, halts until
+  cleared by hand.
+
+**Primary read at 100 settled live trades:** total P&L (both legs, fees)
+> 0 with window-clustered t ≥ 2. Also reported: hedge fill ratio
+(contracts got / wanted), the realized lock vs the planned lock, Polymarket
+fill rate vs epoch 5's simulated rate, and Chainlink/BRTI disagreements.
+
+**Kill conditions:** a hedge that buys the wrong side or more than the
+Polymarket fill; P&L worse than −$25 cumulative; any order the caps should
+have refused.
+
 ## The weekly re-fit
 
 `eg_refit.py` fits the sd multiplier per seconds-left band from the latest

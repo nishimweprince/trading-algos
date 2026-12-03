@@ -116,7 +116,7 @@ impl Engine {
     }
 
     /// Kalshi's hedge side for a window, if its feed and book are alive.
-    fn hedge_book(&self, i: usize, open: i64, pm_up: bool, t_ns: i64) -> Option<(Vec<(f64, f64)>, i64)> {
+    pub(super) fn hedge_book(&self, i: usize, open: i64, pm_up: bool, t_ns: i64) -> Option<(Vec<(f64, f64)>, i64)> {
         let w = self.windows.get(&(i, open))?;
         if t_ns - self.k_last_frame_ns > self.cfg.kalshi_max_age_ms * 1_000_000 {
             return None;

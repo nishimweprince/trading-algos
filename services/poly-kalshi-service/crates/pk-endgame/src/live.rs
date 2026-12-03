@@ -161,3 +161,61 @@ impl SimExec {
         Ok(self.clob.balance(self.signature_type).await?.to_f64().unwrap_or(0.0))
     }
 }
+
+/// The live Kalshi-lead path (`PK_EG_KG_LIVE=yes`): FAK buys on Polymarket
+/// (each order capped at `PK_EG_KG_TRADE_USD` by `LiveExec` too) and IOC hedges
+/// on Kalshi. No redeemer: Polymarket redeems settled winners itself.
+pub struct KgExec {
+    pub live: LiveExec<SdkSigner>,
+    pub clob: Arc<ClobExec<SdkSigner>>,
+    pub signature_type: u8,
+    pub kalshi: crate::kalshi_trade::KalshiTrader,
+}
+
+impl KgExec {
+    pub async fn connect(cfg: &Config) -> anyhow::Result<Self> {
+        let wallet = WalletConfig {
+            clob_url: cfg.clob_url.clone(),
+            private_key: cfg.private_key.clone().unwrap_or_default(),
+            funder: cfg.funder.clone(),
+            signature_type: cfg.signature_type,
+        };
+        let signer = Arc::new(SdkSigner::connect(&wallet).await?);
+        tracing::warn!(address = %signer.address(), "kg LIVE: Polymarket order path authenticated");
+        let http = WarmHttp::connect(WarmConfig::new(wallet.clob_url.parse()?)).await?;
+        http.spawn_maintenance();
+        let clob = Arc::new(ClobExec::new(http, signer, PresignCache::new(Duration::from_secs(10), 64)));
+        let limits = LiveLimits {
+            max_entry_px: dec((cfg.kg.max_px + 0.02).min(0.99), 3),
+            max_notional: dec(cfg.kg.trade_usd, 2),
+            ..LiveLimits::default()
+        };
+        let live = LiveExec::new(clob.clone(), limits);
+        let key_id = cfg.kg.trade_key_id.clone().unwrap_or_default();
+        let path = cfg.kg.trade_key_path.clone().unwrap_or_default();
+        let pem = std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Kalshi trade key {}: {e}", path.display()))?;
+        let kalshi = crate::kalshi_trade::KalshiTrader::new(&cfg.kalshi_rest_url, &key_id, &pem)?;
+        Ok(Self { live, clob, signature_type: cfg.signature_type, kalshi })
+    }
+
+    /// A FAK buy of `shares` at up to `limit` (as [`Exec::enter`]).
+    pub async fn enter(&self, token: &str, limit: f64, shares: f64) -> LiveResult {
+        let t0 = Instant::now();
+        let top = match self.clob.top(token).await {
+            Ok(t) => t,
+            Err(e) => return LiveResult { error: Some(format!("top: {e:#}")), ..Default::default() },
+        };
+        let ex = self.live.enter(token, dec(limit, 3), dec(shares, 2), &top, t0).await;
+        LiveResult {
+            shares: ex.shares,
+            usd: ex.usd,
+            order_id: ex.order_id,
+            error: ex.error.or(ex.refused),
+            ack_us: ex.decision_to_ack_us,
+        }
+    }
+
+    pub async fn cash(&self) -> anyhow::Result<f64> {
+        Ok(self.clob.balance(self.signature_type).await?.to_f64().unwrap_or(0.0))
+    }
+}

@@ -51,6 +51,14 @@ pub struct Summary {
     kg_shadow_fills: u64,
     kg_shadow_no_fills: u64,
     kg_shadow_settles: Vec<Value>,
+    /// Live Kalshi lead: hedges sent / skipped, contracts wanted / got, errors, the last halt.
+    kg_hedge_sent: u64,
+    kg_hedge_skipped: BTreeMap<String, u64>,
+    kg_hedge_want: f64,
+    kg_hedge_got: f64,
+    kg_hedge_errors: u64,
+    kg_hedge_last_error: Option<String>,
+    kg_halts: Vec<Value>,
     windows: u64,
     first_ns: Option<i64>,
     /// The sizing and hedge study: strategy → its fills and settles.
@@ -305,6 +313,22 @@ impl Summary {
                 }
             }
             "kg_settle" if mine => self.kg_settles.push(r.clone()),
+            "kg_hedge" if mine => {
+                if r.get("sent").and_then(Value::as_bool) == Some(true) {
+                    self.kg_hedge_sent += 1;
+                } else {
+                    *self.kg_hedge_skipped.entry(r["why"].as_str().unwrap_or("?").to_owned()).or_default() += 1;
+                }
+            }
+            "kg_hedge_fill" if mine => {
+                self.kg_hedge_want += f(r, "want");
+                self.kg_hedge_got += f(r, "got");
+                if let Some(e) = r.get("error").and_then(Value::as_str) {
+                    self.kg_hedge_errors += 1;
+                    self.kg_hedge_last_error = Some(e.to_owned());
+                }
+            }
+            "kg_halt" if mine => self.kg_halts.push(r.clone()),
             "kg_shadow_fill" if mine => self.kg_shadow_fills += 1,
             "kg_shadow_no_fill" if mine => self.kg_shadow_no_fills += 1,
             "kg_shadow_settle" if mine => self.kg_shadow_settles.push(r.clone()),
@@ -438,6 +462,10 @@ impl Summary {
             sh_rows.push(v);
         }
         json!({
+            "live": {"hedges_sent": self.kg_hedge_sent, "hedges_skipped": self.kg_hedge_skipped,
+                     "contracts_wanted": round(self.kg_hedge_want, 2), "contracts_got": round(self.kg_hedge_got, 2),
+                     "hedge_errors": self.kg_hedge_errors, "last_error": self.kg_hedge_last_error,
+                     "halts": self.kg_halts.iter().rev().take(5).cloned().collect::<Vec<_>>()},
             "shadow": {"name": "ask3", "fills": self.kg_shadow_fills,
                        "fill_rate": if sh_tried > 0 { round(self.kg_shadow_fills as f64 / sh_tried as f64, 3) } else { Value::Null },
                        "settled": sh_all.len(), "extra_settled": sh_extra.len(), "rows": sh_rows},
