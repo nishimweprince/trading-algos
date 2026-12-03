@@ -1,0 +1,6 @@
+# Appendix A: a batch of two orders
+# Signed independently with OpenSSL (Ed25519, seed = 32 bytes of 0x07: a test seed, never a real key).
+seed_hex: 0707070707070707070707070707070707070707070707070707070707070707
+verifying_key_b64: 6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=
+message: instruction=orderExecute&clientId=268435458&orderType=Limit&postOnly=true&price=142.31&quantity=1.75&selfTradePrevention=RejectTaker&side=Bid&symbol=SOL_USDC&timeInForce=GTC&instruction=orderExecute&clientId=268435459&orderType=Limit&postOnly=true&price=142.45&quantity=1.75&selfTradePrevention=RejectTaker&side=Ask&symbol=SOL_USDC&timeInForce=GTC&timestamp=1764763200000&window=1000
+signature_b64: B7viODLmG9cz8FCCDTV2Lg0QbuAopU2k0+1xGzHDFg4Fa5EppIlYCx/tV1bCvy9wY8n18XiX/nrnXQS4uoY1CA==

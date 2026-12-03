@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pk-bpx</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --ink:#e6e8ec; --muted:#8a93a3; --line:#262b36; --good:#3fb27f; --bad:#e5534b; --warn:#d4a72c; --accent:#5b9cf5; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f7f9; --panel:#fff; --ink:#1b1f27; --muted:#5f6878; --line:#e3e6eb; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; gap:16px; align-items:baseline; padding:14px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; margin:0; letter-spacing:.02em; }
+  .pill { padding:2px 8px; border-radius:999px; font-size:11px; border:1px solid var(--line); color:var(--muted); }
+  .pill.live { color:var(--bad); border-color:var(--bad); } .pill.shadow { color:var(--accent); border-color:var(--accent); }
+  .pill.halt { color:#fff; background:var(--bad); border-color:var(--bad); }
+  main { padding:16px 20px; display:grid; gap:14px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  section h2 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:600; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding:3px 6px; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td:first-child, th:first-child { text-align:left; color:var(--muted); }
+  .pos { color:var(--good); } .neg { color:var(--bad); } .muted { color:var(--muted); }
+  #keybox { padding:40px 20px; } input { background:var(--panel); color:var(--ink); border:1px solid var(--line); padding:6px 8px; border-radius:6px; width:320px; }
+  pre { margin:0; max-height:280px; overflow:auto; font-size:11px; color:var(--muted); }
+  .full { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<header><h1>pk-bpx</h1><span id="mode" class="pill">…</span><span id="halt" class="pill" hidden></span><span id="upd" class="muted"></span></header>
+<div id="keybox" hidden>API key: <input id="key" type="password" autocomplete="off"> <button id="save">Save</button></div>
+<main id="main" hidden>
+  <section class="full"><h2>Markets</h2><table id="markets"></table></section>
+  <section><h2>Ledger</h2><table id="ledger"></table></section>
+  <section><h2>Fee-tier viability (maker fills)</h2><table id="viab"></table></section>
+  <section><h2>Risk and budget</h2><table id="risk"></table></section>
+  <section><h2>Taker (shadow measurement)</h2><table id="taker"></table></section>
+  <section class="full"><h2>Lead–lag (Binance → Backpack)</h2><table id="ll"></table></section>
+  <section class="full"><h2>Recent</h2><pre id="recent"></pre></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (x, d = 2) => (x === null || x === undefined || Number.isNaN(x)) ? '–' : Number(x).toFixed(d);
+const cls = (x) => x > 0 ? 'pos' : (x < 0 ? 'neg' : '');
+function rows(t, data) { t.innerHTML = data.map(r => '<tr>' + r.map((c, i) => i === 0 ? `<td>${c}</td>` : `<td class="${typeof c === 'number' ? cls(c) : ''}">${typeof c === 'number' ? fmt(c) : (c ?? '–')}</td>`).join('') + '</tr>').join(''); }
+let key = localStorage.getItem('pk-bpx-key');
+async function get(path) { const r = await fetch(path, { headers: { 'X-API-Key': key } }); if (r.status === 401) { localStorage.removeItem('pk-bpx-key'); location.reload(); } return r.json(); }
+async function tick() {
+  try {
+    const s = await get('/v1/bpx/status');
+    const recent = await get('/v1/bpx/recent');
+    $('mode').textContent = s.mode; $('mode').className = 'pill ' + s.mode;
+    const halted = s.risk?.guard?.state?.halted;
+    $('halt').hidden = !halted; $('halt').textContent = halted ? 'HALTED: ' + s.risk.guard.state.halt_reason : ''; $('halt').className = 'pill halt';
+    $('upd').textContent = new Date(s.now_ms).toISOString().replace('T', ' ').slice(0, 19) + 'Z';
+    rows($('markets'), [['symbol', 'fair', 'basis bp', 'σ 1s bp', 'bpx bid', 'bpx ask', 'h bp', 'quote bid', 'quote ask', 'x', 'blocked']].concat(s.assets.map(a => [
+      a.symbol, a.model.fair, a.model.basis_ewma_bps, a.model.sigma_1s_bps, a.book.bid?.px, a.book.ask?.px, a.target?.h_bps,
+      a.target?.bids?.[0]?.[0] ?? a.target?.bid_why, a.target?.asks?.[0]?.[0] ?? a.target?.ask_why, a.x, a.blocked ?? 'quoting'])));
+    const l = s.ledger;
+    rows($('ledger'), [['P&L at fair', l.pnl_at_fair], ['P&L at Backpack mid', l.pnl_at_bpx_mid], ['day P&L', l.day_pnl], ['drawdown', l.drawdown], ['USDC', l.usdc]]
+      .concat(Object.entries(l.assets).map(([k, a]) => [k + ' q (base)', a.base - a.q0]))
+      .concat(Object.entries(l.assets).map(([k, a]) => [k + ' fees / volume', `${fmt(a.fees_usdc)} / ${fmt(a.volume_usdc, 0)}`])));
+    const v = s.viability;
+    rows($('viab'), [['fee tier', 'fee bp', 'net bp (edge)', 'net bp (5 s)', 'net bp (30 s)', 'net $ (30 s)']].concat(
+      Object.entries(v.tiers).map(([k, r]) => [k, r.fee_bps, r.net_bps_edge, r.net_bps_5s, r.net_bps_30s, r.net_usd_30s])).concat([['fills', v.fills]]));
+    rows($('risk'), [['budget headroom', s.budget.headroom], ['429s', s.budget.total_429], ['open orders', s.orders.live.length],
+      ['PostOnlyTaker expiries', s.orders.post_only_expiries], ['lost orders', s.orders.lost], ['rtt ms (' + s.latency.source + ')', s.latency.ms],
+      ['fees maker/taker', `${s.fees.maker_bps} / ${s.fees.taker_bps} (${s.fees.source})`]]);
+    const t = s.taker;
+    rows($('taker'), [['signals', t.signals], ['fired', t.fired], ['no fill at arrival', t.no_fill], ['scored', t.scored], ['net bp mean', t.net_bps_mean], ['95% CI low', t.ci95_low]]);
+    rows($('ll'), [['symbol', 'k bp', 'moves', 'Binance led', 'hit rate', 'lag p10', 'p50', 'p90']].concat(s.assets.flatMap(a => a.leadlag.map(k => [
+      a.symbol, k.k_bps, k.moves, k.binance_led_frac, k.hit_rate, k.lag_ms.p10, k.lag_ms.p50, k.lag_ms.p90]))));
+    $('recent').textContent = recent.slice(-60).reverse().map(r => JSON.stringify(r)).join('\n');
+  } catch (e) { $('upd').textContent = 'error: ' + e; }
+}
+if (!key) { $('keybox').hidden = false; $('save').onclick = () => { localStorage.setItem('pk-bpx-key', $('key').value); location.reload(); }; }
+else { $('main').hidden = false; tick(); setInterval(tick, 2000); }
+</script>
+</body>
+</html>

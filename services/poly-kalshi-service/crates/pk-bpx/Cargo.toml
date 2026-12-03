@@ -1,0 +1,52 @@
+[package]
+name = "pk-bpx"
+description = "Isolated Backpack spot maker referenced to Binance spot (shadow by default)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pk-bpx"
+path = "src/main.rs"
+
+[[bin]]
+name = "pk-bpx-watchdog"
+path = "src/bin/watchdog.rs"
+
+[lib]
+name = "pk_bpx"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+clap.workspace = true
+axum.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+dotenvy.workspace = true
+url.workspace = true
+sha2.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+rust_decimal.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+crossbeam-channel.workspace = true
+secrecy.workspace = true
+pk-svc.workspace = true
+pk-venue-core.workspace = true
+pk-tape.workspace = true
+pk-stats.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -56,6 +56,8 @@ cpu-time = "1"
 dotenvy = "0.15"
 memmap2 = "0.9"
 rustfft = "6"
+# dev-dependency of pk-bpx (book and rounding property tests)
+proptest = "1"
 
 pk-stats = { path = "crates/pk-stats" }
 pk-exec = { path = "crates/pk-exec" }

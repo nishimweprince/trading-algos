@@ -1,0 +1,6 @@
+# Appendix A: cancel all on a symbol
+# Signed independently with OpenSSL (Ed25519, seed = 32 bytes of 0x07: a test seed, never a real key).
+seed_hex: 0707070707070707070707070707070707070707070707070707070707070707
+verifying_key_b64: 6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=
+message: instruction=orderCancelAll&symbol=SOL_USDC&timestamp=1764763200000&window=5000
+signature_b64: 7UHNYDCNe2ZOsDl4IM+S3s0jAyQQaRCKZO8UE3aslCMgp2Tt9JlGf57gq5p3ioZl+ZskxbNxWBSAAIVeCiLEBQ==

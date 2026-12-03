@@ -1,0 +1,6 @@
+# Appendix A: cancel by order id
+# Signed independently with OpenSSL (Ed25519, seed = 32 bytes of 0x07: a test seed, never a real key).
+seed_hex: 0707070707070707070707070707070707070707070707070707070707070707
+verifying_key_b64: 6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=
+message: instruction=orderCancel&orderId=28&symbol=SOL_USDC&timestamp=1764763200000&window=5000
+signature_b64: JZm0ka0OJHe8GEi6E/Y69kcLXnRsBl8jqOTzMJ3OY61k6E3g0ie80OAQi60P0Ce1X9jaR8LupjuRFA+cSVz5Ag==

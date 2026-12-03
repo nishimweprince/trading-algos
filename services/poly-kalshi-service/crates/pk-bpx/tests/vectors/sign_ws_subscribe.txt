@@ -1,0 +1,6 @@
+# Private stream subscribe
+# Signed independently with OpenSSL (Ed25519, seed = 32 bytes of 0x07: a test seed, never a real key).
+seed_hex: 0707070707070707070707070707070707070707070707070707070707070707
+verifying_key_b64: 6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=
+message: instruction=subscribe&timestamp=1764763200000&window=5000
+signature_b64: oWxBZgPiz4c2fZAfwt0MnSQrkt75hr86t0sh8NLDhANpliNH3dQc7Nx8kBsNPvJKVrMpXab6WilSBo6j8N3FCQ==
