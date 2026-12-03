@@ -1,0 +1,36 @@
+# pk-bpx: Backpack spot maker referenced to Binance (Azure Japan East host).
+# Shadow unless .env.bpx sets the live confirms by hand. See
+# services/poly-kalshi-service/crates/pk-bpx/RUNBOOK.md.
+[Unit]
+Description=pk-bpx (Backpack spot maker, Binance reference)
+OnFailure=pk-unit-alert-bpx@%n.service
+Wants=network-online.target chrony.service chronyd.service pk-bpx-watchdog.service
+After=network-online.target time-sync.target chrony.service chronyd.service
+ConditionPathExists=/home/backpack/trading-algos/services/poly-kalshi-service/.env.bpx
+
+[Service]
+Type=simple
+User=backpack
+Group=backpack
+WorkingDirectory=/home/backpack/trading-algos/services/poly-kalshi-service
+ExecStartPre=/bin/sh -c 'test "$(/usr/bin/stat -c %%a .env.bpx)" = 600'
+ExecStartPre=/usr/bin/chronyc waitsync 10 0.1
+ExecStart=/home/backpack/trading-algos/services/poly-kalshi-service/target/release/pk-bpx --profile bpx run
+Restart=always
+RestartSec=5
+# SIGTERM runs the shutdown sequence: stop quoting, cancel all, write state.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+# Pin once the VM size is known: the engine on one core, the watchdog on another.
+#CPUAffinity=1
+MemoryMax=2G
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/backpack/trading-algos/services/poly-kalshi-service/data /home/backpack/trading-algos/services/poly-kalshi-service/logs
+
+[Install]
+WantedBy=multi-user.target
