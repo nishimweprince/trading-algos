@@ -13,10 +13,13 @@ Kalshi's mid is used as the fair value for Polymarket US.
 - From 60 s after the open to 60 s before the close, buy the Polymarket US side that is
   5–15¢ cheaper than Kalshi's mid after the taker fee (Θ·p·(1−p), Θ = the market's `feeCoefficient`, 0.11).
 - Kalshi book fresh (≤ 3 s) with a spread ≤ 3¢; Polymarket US quote ≤ 1.5 s old.
-- One entry per coin per window, 10 shares, limit = ask + 1¢ capped at fair − fee − 1¢.
+- One entry per coin per window, limit = ask + 1¢ capped at fair − fee − 1¢. Size: 10 shares
+  (`PK_PU_SIZE=flat`) or, from epoch 9, **quarter Kelly** (`PK_PU_SIZE=kelly_q`):
+  ¼ · (q − c)/(1 − c) of the $1,000 bankroll at all-in cost c, q = Kalshi's mid, capped at
+  $50 a trade and $100 a window (all coins), filled against the book up to the limit.
 - Paper fill 150 ms after the decision against the Polymarket US book fetched then.
 - Settles on Polymarket US's `/settlement`; Kalshi's result is journaled beside it.
-- Caps: $50 open cost. $15 daily loss, booked to the day of entry: in paper the breach
+- Caps: $50 open cost ($250 from epoch 9). $15 daily loss ($100 from epoch 9), booked to the day of entry: in paper the breach
   is journaled (`pu_halt` with `record_only`) and entries continue; `PK_PU_ENFORCE_HALT=1`
   halts until `ACK`.
 
@@ -62,6 +65,27 @@ sizing rules. `PK_PU_FEE_THETA` (default 0.11) is used only for a market that do
 report one. `pu_window.fee_coef` and `pu_decision.fee_theta` record the rate used. At
 0.11 the fee is about 2.7¢ at p = 0.5, against 1.7¢ before, so fewer gaps clear 5¢.
 Epoch 3 (about 1.5 h at Θ = 0.0695) is superseded.
+
+## Epoch 9: quarter-Kelly size (2026-12-03)
+
+**Epoch 8 result.** The pre-registered 10 s exit passed on 2026-12-01 at 373 settled fills
+(+2.22¢/share, t 3.55). By 2026-12-03 00:20Z: 612 fills, hold +$474 at 10 shares (t 4.46).
+
+**Why the change.** Of the nine counterfactual sizing rules, quarter Kelly led over the
+101 fills since Kalshi depth was journaled (2026-12-02 12:20Z → 12-03 00:20Z): +$1,004
+unhedged (max drawdown $110, worst trade −$39), +$337 hedged on Kalshi (DD $17.5),
+against +$152 / +$63 for flat 10. Calibrated Kelly matched it (β clamped at 1).
+
+**Pre-registration (fixed before any epoch 9 data):**
+- **Rule (still paper):** entry gate, 150 ms paper fill and 10 s exit unchanged; the size is
+  quarter Kelly (`PK_PU_SIZE=kelly_q`, caps $50 / $100), open-cost cap $250, the daily
+  loss limit $100 (record-only in paper). Flat 10 stays journaled as a what-if.
+- **Primary:** dollar P&L of the 10 s exit at the traded size > 0, window-clustered
+  t ≥ 2.0, over **300 settled epoch 9 fills**; and its worst drawdown under $150.
+- **Secondary, not gating:** hold to settlement; flat 10; the Kalshi hedge at the fill
+  (counterfactual: no Kalshi order path); fill shortfall (Kelly size not met by depth).
+- **Not hedged.** Over those 101 fills the Kalshi hedge doubled the capital tied up and
+  gave back 66% of the Polymarket US profit for a lower drawdown; it stays a counterfactual.
 
 ## Epoch 8: the 10 s exit, pre-registered (2026-11-29)
 

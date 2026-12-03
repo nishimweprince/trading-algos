@@ -27,6 +27,9 @@ pub struct Config {
     pub pm_max_age_ms: i64,
     pub max_entries_per_window: usize,
     pub shares: f64,
+    /// The traded size: `flat` (`shares`) or `kelly_q` (quarter Kelly on the
+    /// bankroll, under the Kelly dollar caps). `PK_PU_SIZE`.
+    pub size_rule: String,
     /// Polymarket US taker fee `theta · C · p(1 − p)` when a market has no
     /// `feeCoefficient` (each market's own coefficient wins).
     pub fee_theta: f64,
@@ -174,6 +177,7 @@ impl Config {
             pm_max_age_ms: e.int("PK_PU_PM_MAX_AGE_MS", 1_500)?,
             max_entries_per_window: e.int("PK_PU_MAX_ENTRIES_PER_WINDOW", 1)? as usize,
             shares: e.num("PK_PU_SHARES", 10.0)?,
+            size_rule: e.or("PK_PU_SIZE", "flat").to_ascii_lowercase(),
             fee_theta: e.num("PK_PU_FEE_THETA", 0.11)?,
             epoch: e.or("PK_PU_EPOCH", "8"),
             paper_latency_ms: e.int("PK_PU_PAPER_LATENCY_MS", 150)?,
@@ -261,6 +265,11 @@ impl Config {
             "need 0 < MIN_PX < MAX_PX < 1"
         );
         anyhow::ensure!(c.shares > 0.0, "PK_PU_SHARES must be positive");
+        anyhow::ensure!(
+            matches!(c.size_rule.as_str(), "flat" | "kelly_q"),
+            "PK_PU_SIZE={} must be flat or kelly_q",
+            c.size_rule
+        );
         anyhow::ensure!(
             c.paper_delays_ms.iter().all(|d| (0..=5_000).contains(d)) && c.paper_delays_ms.len() <= 8,
             "PK_PU_PAPER_DELAYS_MS: at most 8 delays, each 0–5000 ms"
