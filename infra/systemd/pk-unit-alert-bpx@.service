@@ -1,0 +1,17 @@
+# Azure bpx-host variant of pk-unit-alert@.service: that host carries only
+# .env.bpx. Units opt in with:
+#   OnFailure=pk-unit-alert-bpx@%n.service
+[Unit]
+Description=Alert that %i failed (bpx host)
+
+[Service]
+Type=oneshot
+User=backpack
+Group=backpack
+SupplementaryGroups=systemd-journal
+StateDirectory=pk-unit-alert
+ExecStart=/home/backpack/trading-algos/services/poly-kalshi-service/target/release/pk-unit-alert %i --env-file /home/backpack/trading-algos/services/poly-kalshi-service/.env.bpx
+TimeoutStartSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full

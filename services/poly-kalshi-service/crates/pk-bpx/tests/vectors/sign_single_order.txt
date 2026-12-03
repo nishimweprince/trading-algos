@@ -1,0 +1,6 @@
+# Appendix A: one post-only maker order
+# Signed independently with OpenSSL (Ed25519, seed = 32 bytes of 0x07: a test seed, never a real key).
+seed_hex: 0707070707070707070707070707070707070707070707070707070707070707
+verifying_key_b64: 6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=
+message: instruction=orderExecute&clientId=268435457&orderType=Limit&postOnly=true&price=142.31&quantity=1.75&selfTradePrevention=RejectTaker&side=Bid&symbol=SOL_USDC&timeInForce=GTC&timestamp=1764763200000&window=1000
+signature_b64: wCE15KzVO6yZgiJ81Df8dwikdVFpjEqm6b9oHQAqGoMRNm78IWm6Y1LanhPTmBsZktuEiiqIqRsCP5czy9ffBA==

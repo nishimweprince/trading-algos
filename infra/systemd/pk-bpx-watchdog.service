@@ -1,0 +1,31 @@
+# External dead-man for pk-bpx: when live.flag exists and the engine heartbeat
+# is older than PK_BPX_WATCHDOG_STALE_MS it sets the kill file and cancels all
+# orders on every configured symbol until none are open. Never places orders.
+[Unit]
+Description=pk-bpx watchdog (cancel-all on a stale engine heartbeat)
+OnFailure=pk-unit-alert-bpx@%n.service
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/home/backpack/trading-algos/services/poly-kalshi-service/.env.bpx
+
+[Service]
+Type=simple
+User=backpack
+Group=backpack
+WorkingDirectory=/home/backpack/trading-algos/services/poly-kalshi-service
+ExecStartPre=/bin/sh -c 'test "$(/usr/bin/stat -c %%a .env.bpx)" = 600'
+ExecStart=/home/backpack/trading-algos/services/poly-kalshi-service/target/release/pk-bpx-watchdog --profile bpx
+Restart=always
+RestartSec=1
+#CPUAffinity=0
+Nice=-5
+MemoryMax=256M
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/backpack/trading-algos/services/poly-kalshi-service/data /home/backpack/trading-algos/services/poly-kalshi-service/logs
+
+[Install]
+WantedBy=multi-user.target

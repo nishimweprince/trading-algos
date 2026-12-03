@@ -1,0 +1,8 @@
+{
+  "conversion": "USDCUSDT",
+  "symbols": [
+    {"bpx": "SOL_USDC", "asset": "SOL", "binance": "SOLUSDT", "binance_check": "SOLUSDC"},
+    {"bpx": "BTC_USDC", "asset": "BTC", "binance": "BTCUSDT", "binance_check": "BTCUSDC"},
+    {"bpx": "ETH_USDC", "asset": "ETH", "binance": "ETHUSDT", "binance_check": "ETHUSDC"}
+  ]
+}
