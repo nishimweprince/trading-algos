@@ -988,3 +988,20 @@ def test_health_quiet_books_ok_dead_shard_not(tmp_path):
     assert e.check_health(now)[1] != "polymarket feed down"
     e.pm_books.shard_seen = {0: now - 30}
     assert e.check_health(now) == (False, "polymarket feed down")
+
+
+def test_new_pm_shard_gets_grace_but_a_dropped_one_does_not():
+    b = PmBooks()
+    now = 1000.0
+    b.shards = [["a"], ["b"]]
+    b.connected = {0}
+    b.on_msg("PONG", now - 2, 0)
+    b.shard_born = {0: now - 600, 1: now - 5}  # shard 1 added by the catalog 5 s ago
+    assert b.alive_age(now) == pytest.approx(2)  # not "down" while it connects
+    b.shard_born[1] = now - 25
+    assert b.alive_age(now) is None  # never connected after the grace
+    b.connected.add(1)
+    b.on_msg("PONG", now - 1, 1)
+    assert b.alive_age(now) == pytest.approx(2)
+    b.connected.discard(1)  # an established shard drops: down at once
+    assert b.alive_age(now) is None

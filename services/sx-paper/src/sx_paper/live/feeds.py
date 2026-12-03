@@ -214,6 +214,9 @@ class PmBook:
         )
 
 
+NEW_SHARD_GRACE_S = 20.0
+
+
 class PmBooks:
     def __init__(self, on_change: Callable[[str], None] | None = None) -> None:
         self.books: dict[str, PmBook] = {}
@@ -224,6 +227,7 @@ class PmBooks:
         self.connected: set[int] = set()
         self.last_msg = 0.0  # last book message (any token)
         self.shard_seen: dict[int, float] = {}  # shard -> last frame of any kind (PONG too)
+        self.shard_born: dict[int, float] = {}  # shard -> when add() created it
         self.lag_ms: list[float] = []
         self.reconnects = 0
 
@@ -235,18 +239,26 @@ class PmBooks:
         for i in range(0, len(new), SHARD):
             self.shards.append(new[i : i + SHARD])
             idx = len(self.shards) - 1
+            self.shard_born[idx] = time.time()
             self.tasks.append(asyncio.create_task(self._ws(idx)))
 
     def alive_age(self, now: float) -> float | None:
         """Age of the stalest shard's last frame; None if a shard is down or never heard.
 
         Book messages stop when nothing trades (overnight), but each shard's PONG answers our
-        10 s PING, so this only goes stale when a connection really is dead."""
+        10 s PING, so this only goes stale when a connection really is dead. A shard the
+        catalog just added gets NEW_SHARD_GRACE_S to make its first connection (12-03: each
+        new shard flipped health and would cancel every open quote); its own tokens have no
+        book until then, so nothing quotes on them."""
         if not self.shards:
             return 0.0
-        ages = []
+        ages = [0.0]
         for i in range(len(self.shards)):
-            if i not in self.connected or i not in self.shard_seen:
+            if i not in self.shard_seen:  # never connected yet
+                if now - self.shard_born.get(i, 0.0) < NEW_SHARD_GRACE_S:
+                    continue
+                return None
+            if i not in self.connected:
                 return None
             ages.append(now - self.shard_seen[i])
         return max(ages)
