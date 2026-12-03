@@ -158,7 +158,16 @@ class Engine:
         self.loop_lag_ms = 0.0
         self.hedge_lat: list[float] = []
         self.log_tail: list[tuple[float, str, str]] = []
-        self.counts = {"posts": 0, "cancels": 0, "fills": 0, "hedges": 0, "blocked": {}}
+        self.counts = {
+            "posts": 0,
+            "accepted": 0,
+            "posted_usd": 0.0,
+            "cancels": 0,
+            "fills": 0,
+            "filled_usd": 0.0,
+            "hedges": 0,
+            "blocked": {},
+        }
         self.balances: dict = {}
         self.spent = {"sx": 0.0, "pm": 0.0}  # committed since the last balance poll (live)
         self.t_start = time.time()
@@ -468,6 +477,8 @@ class Engine:
             self.orders[o.id] = o
             self.slot[slot] = o.id
             self.ledger.order(o, "ACTIVE")
+            self.counts["accepted"] += 1
+            self.counts["posted_usd"] += stake
         except Exception as ex:
             self.log("error", f"replace {strat} {key[0][:10]}: {type(ex).__name__}: {ex}")
         finally:
@@ -575,6 +586,7 @@ class Engine:
         )
         self.positions[fid] = p
         self.counts["fills"] += 1
+        self.counts["filled_usd"] += stake
         self.spent["sx"] += stake
         if o is None:
             p.notes.append("fill of an order this process did not post: q from fillOdds")
@@ -953,6 +965,14 @@ class Engine:
                 "c_clv_n": len(clvs),
                 "mark_total": sum(f["mark"] for f in fills),
                 "settled_pnl": sum(p.settle_pnl or 0 for p in self.settled_today),
+                # fill rate since start: share of quoted dollars (every accepted post,
+                # requotes included) that got filled, and fills per accepted order
+                "fill_rate_usd": (self.counts["filled_usd"] / self.counts["posted_usd"])
+                if self.counts["posted_usd"] > 0
+                else None,
+                "fill_rate_orders": (self.counts["fills"] / self.counts["accepted"])
+                if self.counts["accepted"]
+                else None,
             },
             "orders": orders,
             "fills": fills,

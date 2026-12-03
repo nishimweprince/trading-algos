@@ -236,6 +236,12 @@ def test_b_fill_is_hedged(tmp_path):
         assert pm.calls and pm.calls[0][0] == TOK
         assert pm.calls[0][1] == pytest.approx(p.shares)
         assert p.hedge_state == "hedged" and p.locked() > 0
+        c = e.counts
+        assert c["accepted"] == 1 and c["posted_usd"] == pytest.approx(o.stake)
+        assert c["filled_usd"] == pytest.approx(p.stake)
+        S = e.status()["summary"]
+        assert S["fill_rate_usd"] == pytest.approx(p.stake / o.stake)
+        assert S["fill_rate_orders"] == pytest.approx(1.0)
 
     asyncio.run(go())
 

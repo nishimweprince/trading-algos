@@ -162,7 +162,7 @@ function chart(fills) {
 }
 
 function render(s) {
-  const S = s.summary || {}, E = s.exposure || {}, C = s.caps || {}, F = s.feeds || {}, L = s.latency || {};
+  const S = s.summary || {}, K = s.counts || {}, E = s.exposure || {}, C = s.caps || {}, F = s.feeds || {}, L = s.latency || {};
   const B = s.balances || {}, cash = s.cash || {};
   const mode = s.mode === "live" ? "Live" : "Shadow";
   $("title").textContent = `SX Bet · Polymarket maker hedge · ${mode}`;
@@ -183,6 +183,8 @@ function render(s) {
     ["Locked by hedges (B)", usd(S.b_locked)],
     ["Settled today", usd(S.settled_pnl)],
     ["Day P&L", usd(E.day_pnl)],
+    ["Fill rate ($ quoted)", num(S.fill_rate_usd) ? `${fx(100 * S.fill_rate_usd, 2)}% · ${dollars(K.filled_usd)} of ${dollars(K.posted_usd)}` : "—"],
+    ["Fill rate (orders)", num(S.fill_rate_orders) ? `${fx(100 * S.fill_rate_orders, 2)}% · ${K.fills ?? 0} fills / ${K.accepted ?? 0} orders` : "—"],
   ]);
   $("risk-note").textContent = `Worst case: every resting order fills. Kills at a day loss of ${dollars(C.day_loss)}; at most ${dollars(C.per_order)} per order. Used / cap in USD.`;
   pairs("risk", [
