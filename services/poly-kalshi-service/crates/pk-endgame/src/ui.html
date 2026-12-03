@@ -279,7 +279,8 @@ function render(s) {
       ["Fill lands after", `${fx(lat.arrival_ms, 0)} ms = sign ${fx(lat.sign_ms, 1)} + round trip ${fx(lat.rtt_ms, 1)} + taker hold ${fx(lat.hold_ms, 0)}`],
       ["Round trip (probes)", `p50 ${fx(pr.rtt_p50, 1)} ms · p95 ${fx(pr.rtt_p95, 1)} ms · ${pr.n ?? 0} kept`],
       ["Probes", `${pr.posted ?? 0} posted, ${pr.cancelled ?? 0} cancelled, ${pr.post_errors ?? 0} post errors, ${pr.cancel_errors ?? 0} cancel errors, ${pr.refused ?? 0} refused · fills ${pr.fills ?? 0} (must stay 0)`],
-      ["Signing", `p50 ${fx(sg.p50, 1)} ms · p95 ${fx(sg.p95, 1)} ms · ${sg.n ?? 0} signed, ${sg.errors ?? 0} errors`],
+      ["Signing (warm tokens)", `p50 ${fx(sg.p50, 1)} ms · p95 ${fx(sg.p95, 1)} ms · ${sg.n ?? 0} signed, ${sg.errors ?? 0} errors`],
+      ["Markets pre-warmed at discovery", `${(sim.warm || {}).n ?? 0} tokens, ${(sim.warm || {}).errors ?? 0} errors`],
       ["Kalshi lead: simulated vs fixed", `${cmp.filled_sim ?? 0} vs ${cmp.filled_fixed ?? 0} filled of ${cmp.decisions ?? 0} decisions`],
       ["Last error", pr.last_error || "—"],
     ]);

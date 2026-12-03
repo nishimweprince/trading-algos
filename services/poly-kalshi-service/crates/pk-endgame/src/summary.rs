@@ -69,6 +69,8 @@ struct SimTally {
     rtt_ms: VecDeque<f64>,
     sign_ms: VecDeque<f64>,
     sign_err: u64,
+    warm_n: u64,
+    warm_err: u64,
     /// Kalshi-lead id → shares the sim fill got / the fixed-latency fill got.
     kg_sim: HashMap<u64, f64>,
     kg_ref: HashMap<u64, f64>,
@@ -100,6 +102,7 @@ impl SimTally {
                        "last_error": self.last_error,
                        "rtt_p50": quantile(&self.rtt_ms, 0.5), "rtt_p95": quantile(&self.rtt_ms, 0.95), "n": self.rtt_ms.len()},
             "sign": {"p50": quantile(&self.sign_ms, 0.5), "p95": quantile(&self.sign_ms, 0.95), "n": self.sign_ms.len(), "errors": self.sign_err},
+            "warm": {"n": self.warm_n, "errors": self.warm_err},
             "kg_compare": {"decisions": both.len(), "filled_sim": filled(&self.kg_sim), "filled_fixed": filled(&self.kg_ref)},
         })
     }
@@ -263,6 +266,10 @@ impl Summary {
                 Some(_) if r.get("cold").and_then(Value::as_bool) == Some(true) => {}
                 Some(us) => push_keep(&mut self.sim.sign_ms, us / 1e3),
                 None => self.sim.sign_err += 1,
+            },
+            "eg_warm" => match r.get("sign_us") {
+                Some(_) => self.sim.warm_n += 1,
+                None => self.sim.warm_err += 1,
             },
             "eg_probe_fill" => self.sim.probe_fills += 1,
             "eg_probe" => {

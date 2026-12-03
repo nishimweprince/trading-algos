@@ -607,6 +607,12 @@ impl Engine {
                    "condition_id": w.condition_id, "fee_rate": w.fee_rate, "fee_exponent": w.fee_exponent,
                    "kalshi": w.kalshi_ticker, "epoch": self.cfg.epoch}),
         );
+        // Sim: sign one throwaway order per token now, so the SDK has the market's tick size,
+        // neg-risk and fee data cached before any decision (a live bot warms at discovery;
+        // the first signature on a token otherwise waits 50-100 ms for those fetches).
+        let (up, down) = (w.up_token.clone(), w.down_token.clone());
+        self.want_sign("warm", 0, &up, 0.5, 5.0);
+        self.want_sign("warm", 0, &down, 0.5, 5.0);
         self.windows.insert((i, w.open), w);
     }
 
@@ -2371,6 +2377,9 @@ mod tests {
         kv.extend_from_slice(extra);
         let mut e = Engine::new(cfg_with(&kv), Persisted::default());
         e.set_window(window(), OPEN * NS);
+        // Both tokens are warmed at discovery (sim only).
+        let warm = e.take_sign_requests();
+        assert_eq!(warm.iter().map(|r| (r.strat, r.token.as_str())).collect::<Vec<_>>(), [("warm", "UP"), ("warm", "DN")]);
         e
     }
 

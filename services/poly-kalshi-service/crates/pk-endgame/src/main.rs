@@ -628,16 +628,32 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         let mut rx = sign_rx;
         tokio::spawn(async move {
             // The first signature on a token waits for the SDK to fetch its market data (tick,
-            // neg-risk: 50-100 ms). A live bot warms that at window open, so cold signatures
-            // are journaled (`cold`) but kept out of the estimate.
+            // neg-risk: 50-100 ms). Each window's tokens are warmed at discovery ("warm"
+            // requests, signed in their own task so they never delay a decision); a decision
+            // on a token not yet warm is journaled `cold` and kept out of the estimate.
             let mut est = pk_exec::LatencyEstimator::new(2.0, 200, 3);
-            let mut seen = std::collections::HashSet::new();
+            let warm: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
             while let Some(r) = rx.recv().await {
-                let cold = seen.insert(r.token.clone());
-                if seen.len() > 4096 {
-                    seen.clear();
+                if r.strat == "warm" {
+                    let (a, s, warm) = (a.clone(), s.clone(), warm.clone());
+                    tokio::spawn(async move {
+                        let res = s.sign_only(&r.token, r.limit, r.shares).await;
+                        let v = match res {
+                            Ok(us) => {
+                                warm.lock().insert(r.token.clone());
+                                serde_json::json!({"token": r.token, "sign_us": us})
+                            }
+                            Err(err) => serde_json::json!({"token": r.token, "error": format!("{err:#}")}),
+                        };
+                        a.engine.lock().note(now_ns(), "eg_warm", v);
+                    });
+                    continue;
                 }
+                let cold = !warm.lock().contains(&r.token);
                 let res = s.sign_only(&r.token, r.limit, r.shares).await;
+                if res.is_ok() {
+                    warm.lock().insert(r.token.clone());
+                }
                 let t = now_ns();
                 let mut e = a.engine.lock();
                 match res {
