@@ -235,6 +235,8 @@ async def run(a: argparse.Namespace) -> None:
     sx_books.enabled = bool(api_key)
     if pm is None:
         pm = pm_trade.SimPm(pm_books)
+    else:
+        pm.books = pm_books  # a hedge spends what the book says its shares cost
     engine = Engine(
         mode=a.mode,
         sx=sx,

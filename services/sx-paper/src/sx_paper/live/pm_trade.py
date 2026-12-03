@@ -68,6 +68,38 @@ def hedge_amount(shares: float, limit: float) -> float:
     return math.floor(shares * limit * 100 + 1e-9) / 100
 
 
+def book_cost(asks: dict | None, shares: float, limit: float) -> tuple[float, float]:
+    """Walk `asks` (price -> size) up to `limit`: (shares available, pUSD they cost)."""
+    got = cost = 0.0
+    for px in sorted(asks or {}):
+        if px > limit + 1e-9 or got >= shares:
+            break
+        take = min(asks[px], shares - got)
+        got += take
+        cost += take * px
+    return got, cost
+
+
+def spend_for(shares: float, limit: float, asks: dict | None) -> float:
+    """pUSD for a FAK market BUY of `shares`.
+
+    A market BUY is sized in pUSD, so spending shares x limit buys MORE than `shares` whenever
+    the book is below the limit (12-03: 7.32 bought for a 6.35-share fill). Spend what the
+    book we hold says `shares` cost; shares past the book's depth up to the limit are priced
+    at the limit. A book that moved up since gives fewer shares (the hedge loop retries the
+    rest); one that moved down gives a few too many. Never below $1 (Polymarket's minimum)
+    when shares x limit itself reaches $1."""
+    full = hedge_amount(shares, limit)
+    if not asks:
+        return full
+    got, cost = book_cost(asks, shares, limit)
+    cost += (shares - got) * limit
+    amt = math.floor(cost * 100 + 1e-9) / 100
+    if full >= 1.0:
+        amt = max(amt, 1.0)
+    return min(full, amt)
+
+
 class PmTrader:
     def __init__(
         self,
@@ -88,6 +120,7 @@ class PmTrader:
         self.lat: list[float] = []
         self.sign_ms: list[float] = []
         self.ticks: dict[str, float] = {}  # token -> tick size; max_price must sit on the grid
+        self.books: Any = None  # live.feeds.PmBooks, set by main: sizes the pUSD spend
 
     async def start(self) -> None:
         if self.client is None:
@@ -189,7 +222,8 @@ class PmTrader:
             self.stats["errors"] += 1
             return HedgeFill(0.0, None, status="error", error=f"tick: {e}"[:300], ms=ms())
         px = min(tick_floor(limit, tick), round(1 - tick, 6))
-        amount = hedge_amount(shares, px)
+        b = self.books.books.get(token) if self.books is not None else None
+        amount = spend_for(shares, px, b.asks if b else None)
         if px < tick or amount <= 0:
             return HedgeFill(0.0, None, status="skip", error="size/price")
 
@@ -257,13 +291,7 @@ class SimPm:
         b = self.books.books.get(token)
         if not b:
             return HedgeFill(0.0, None, status="nobook")
-        got, cost = 0.0, 0.0
-        for px in sorted(b.asks):
-            if px > limit + 1e-9 or got >= shares:
-                break
-            take = min(b.asks[px], shares - got)
-            got += take
-            cost += take * px
+        got, cost = book_cost(b.asks, shares, limit)
         return HedgeFill(got, cost / got if got else None, "sim", "sim")
 
 

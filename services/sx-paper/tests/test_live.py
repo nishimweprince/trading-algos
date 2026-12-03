@@ -586,6 +586,63 @@ def test_pm_hedge_matched_fills_and_on_sent_between_sign_and_post():
     assert t.stats == {"orders": 1, "errors": 0, "delayed": 0} and len(t.lat) == 1
 
 
+def test_pm_hedge_spends_what_the_book_says_not_shares_x_limit():
+    # 12-03 live: a 6.35-share fill hedged with 6.35 x 0.2525 = $1.61 at 0.22 -> 7.32 shares
+    from sx_paper.live.pm_trade import spend_for
+
+    asks = {0.22: 100.0}
+    assert spend_for(6.35, 0.25, asks) == pytest.approx(1.39)  # 6.35 x 0.22, not 1.58
+    # depth short of N: the rest priced at the limit
+    assert spend_for(10, 0.30, {0.20: 4.0}) == pytest.approx(0.8 + 1.8)
+    # no book: the old upper bound
+    assert spend_for(10, 0.30, None) == pytest.approx(3.0)
+    # never below Polymarket's $1 minimum when N x limit reaches it
+    assert spend_for(5, 0.25, {0.10: 100.0}) == pytest.approx(1.0)
+
+    fake = _FakePm(resp=_accepted())
+    t = _pmt(fake)
+    books = PmBooks()
+    books.books["tok"] = PmBook()
+    books.books["tok"].asks = {0.48: 100.0}
+    t.books = books
+    asyncio.run(t.buy("tok", 10, 0.537))
+    assert str(fake.signed[0]["amount"]) == "4.80" and str(fake.signed[0]["max_price"]) == "0.53"
+
+
+def test_parallel_posts_cannot_breach_caps(tmp_path):
+    # 12-03 live: 25 x $5 resting under a $25 cap; each slow post saw the same free room
+    async def go():
+        caps = risk.Caps(total=25, per_order=5, per_event=10, unhedged=5, day_loss=5)
+        e, sx, _ = _engine(tmp_path, time.time() - 600, strategies="B", caps=caps)
+        base = e.catalog.rows[(MH, True)]
+        keys = []
+        for i in range(12):
+            mh = "0x" + f"{i:02x}" * 32
+            ev = f"ev{i % 3}"
+            for x in (True, False):
+                e.catalog.rows[(mh, x)] = {**base, "marketHash": mh, "eventId": ev}
+                keys.append((mh, x))
+        e.index()
+        post = sx.post
+
+        async def slow_post(orders, on_sent=None):
+            await asyncio.sleep(0.05)
+            return await post(orders, on_sent)
+
+        sx.post = slow_post
+        now = time.time()
+        for k in keys:
+            await e.reconcile(k, now)
+        await asyncio.sleep(0.3)
+        ex = e.exposure()
+        assert e.orders and not e.pending
+        assert ex.total <= caps.total + 1e-9
+        assert max(ex.per_event.values()) <= caps.per_event + 1e-9
+        assert e.counts["blocked"].get("total", 0) + e.counts["blocked"].get("per_event", 0) > 0
+
+    asyncio.run(go())
+
+
 def test_pm_hedge_fak_zero_fill_is_nomatch_not_error():
     t = _pmt(_FakePm(resp=_rejected("fak_not_filled")))
     f = asyncio.run(t.buy("tok", 10, 0.5))

@@ -131,6 +131,9 @@ class Engine:
         self.inflight: set[tuple] = set()
         self.past_orders: dict[str, Order] = {}  # dropped orders, for fills that arrive late
         self.unconfirmed: set[str] = set()  # timed-out posts: cancel until SX confirms
+        # posts sent but not yet answered (client id -> Order-like hold). They count toward
+        # every cap and cash reserve, so parallel posts can't all see the same free room.
+        self.pending: dict[str, Order] = {}
         self.cooldown: dict[tuple, float] = {}  # slot -> no post before this time
         self.positions: dict[str, Position] = {p.id: p for p in ledger.positions() if not p.settled}
         self.settled_today: list[Position] = []
@@ -234,7 +237,11 @@ class Engine:
         return tot
 
     def exposure(self) -> risk.Exposure:
-        return risk.exposure(self.orders.values(), self.positions.values(), self.day_pnl())
+        return risk.exposure(
+            [*self.orders.values(), *self.pending.values()],
+            self.positions.values(),
+            self.day_pnl(),
+        )
 
     def _reserves(self) -> tuple[float, float]:
         """Cash that resting orders and pending hedges could still take: (SX, Polymarket).
@@ -242,7 +249,7 @@ class Engine:
         Every resting order may fill in full (its stake on SX); every resting B order then
         needs its hedge (shares x worst hedge price); unhedged B shares still need theirs."""
         sx = pm = 0.0
-        for o in self.orders.values():
+        for o in [*self.orders.values(), *self.pending.values()]:
             sx += o.remaining
             if o.strat == "B":
                 pm += o.remaining / (1 - o.q) * solve_limit(o.q, self.p.hedge_max_loss)
@@ -428,10 +435,20 @@ class Engine:
                 if exp - now < 60:
                     return
             cid = f"{strat}{int(now * 1000)}x{next(self.ids)}"
-            res = await self.sx.post(
-                [NewOrder(r["marketHash"], not key[1], 1.0 - q, stake, exp, cid)],
-                on_sent=self._timer("move_to_replace_post" if old else "move_to_new_post", t_det),
+            # hold the stake from here (no await since the cap check) until the order is
+            # booked in self.orders or the post fails
+            self.pending[cid] = Order(
+                cid, cid, r["marketHash"], key[1], strat, r["eventId"], q, stake, stake, now, None
             )
+            try:
+                res = await self.sx.post(
+                    [NewOrder(r["marketHash"], not key[1], 1.0 - q, stake, exp, cid)],
+                    on_sent=self._timer(
+                        "move_to_replace_post" if old else "move_to_new_post", t_det
+                    ),
+                )
+            finally:
+                self.pending.pop(cid, None)
             pr = res[0]
             self.counts["posts"] += 1
             if pr.order_id and pr.error:  # post timed out: the order may be resting on SX
