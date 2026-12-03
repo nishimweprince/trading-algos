@@ -58,6 +58,11 @@ SX_LEAGUE_TO_PM_SERIES: dict[str, int] = {
     "Premiership": 10674,
     "Primera A": 10964,
     "Coppa Italia": 10287,
+    # European-day soccer with SX in-play markets (owner, 2026-12-03): B only trades in play
+    "FA Cup England": 10314,  # Polymarket efa
+    "The Championship": 10355,  # EFL Championship, Polymarket elc
+    "Copa Del Rey": 10316,  # Polymarket cdr
+    "Women's World Cup": 11846,  # SX lists the UEFA qualifiers here (Polymarket wwcquefa)
 }
 
 # Sport of each mapped SX league label (labels repeat across sports, e.g. "Premiership").
