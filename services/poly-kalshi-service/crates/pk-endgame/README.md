@@ -234,3 +234,33 @@ positions and P&L (`kg_decision`, `kg_fill` / `kg_no_fill`, `kg_exit`,
 even in live mode. `PK_EG_KG=no` turns it off; it needs the Kalshi key.
 The page's "Kalshi lead" section shows it.
 
+
+## Simulated order path (`PK_EG_EXEC=sim`, epoch 5, Dublin)
+
+A paper mode that uses the real wallet. Every decision's FAK buy is signed
+(never sent; `eg_sign`). Post-only probe orders that cannot fill (30 ticks
+under the bid, minimum size, ≤ `PK_EG_PROBE_MAX_USD`, cancelled at once,
+through pk-exec's `probe_spec` guard; `eg_probe`) time the round trip.
+
+Paper fills land at decision + sign p50 + round-trip p50 +
+`PK_EG_TAKER_HOLD_MS` (the venue's taker hold, which probes can't measure),
+checked every 5 ms. Kalshi-lead decisions are also filled at the fixed
+`PK_EG_PAPER_LATENCY_MS` (`kg_ref_fill`). `PK_EG_KG_SIZE` picks the
+Kalshi-lead traded size from the study's rules (default `flat`).
+
+The geoblock is checked at start and every 10 minutes (`eg_geoblock`).
+`PK_EG_GEO_ALLOW` lists countries whose flag is the website's only (IE).
+`pk-endgame --env FILE check` signs three orders and runs one probe.
+
+| Setting | Default | |
+|---|---|---|
+| `PK_EG_EXEC` | `paper` | `sim` needs `POLY_PRIVATE_KEY` (+ `POLY_FUNDER` unless an EOA) |
+| `PK_EG_TAKER_HOLD_MS` | 200 | |
+| `PK_EG_PROBE_EVERY_S` | 15 | 0 = no probes |
+| `PK_EG_PROBE_MAX_USD` | 1.0 | at most 3 |
+| `PK_EG_PROBE_BACK_TICKS` | 30 | at least 10 |
+| `PK_EG_GEO_ALLOW` | `IE` | |
+| `PK_EG_KG_SIZE` | `flat` | any of the nine study rules |
+
+The page's "Order path (simulation)" section shows the components and the
+probe counts. Probe fills must stay 0.

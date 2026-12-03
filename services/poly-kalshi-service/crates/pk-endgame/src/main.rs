@@ -8,7 +8,7 @@
 //! | Command | |
 //! |---|---|
 //! | `pk-endgame --env FILE run` | run (paper unless `PK_EG_MODE=live` and `PK_EG_LIVE_CONFIRM=yes`) |
-//! | `pk-endgame --env FILE check` | live only: authenticate, read the cash, send nothing |
+//! | `pk-endgame --env FILE check` | live: authenticate, read the cash, send nothing; sim: also sign one order and run one probe (post-only, cancelled) |
 //! | `touch <state>/KILL` | stop new entries (remove the file to resume) |
 //! | `touch <state>/ACK` | clear today's loss halt |
 //! | `http://<PK_EG_UI_ADDR>/` | the monitoring page (`/api/summary` is its JSON) |
@@ -35,9 +35,9 @@ use pk_core::window::{Window, poly_slug};
 use pk_feeds::{Discovery, FeedHandle, FeedKind, KalshiSigner, spawn_feed};
 use serde_json::Value;
 
-use crate::config::{Config, Mode};
-use crate::engine::{Action, Engine, NS, Persisted, WINDOW_S, WindowInfo};
-use crate::live::Exec;
+use crate::config::{Config, Exec as ExecMode, Mode};
+use crate::engine::{Action, Engine, NS, Persisted, SignReq, WINDOW_S, WindowInfo};
+use crate::live::{Exec, SimExec};
 /// Wall-clock nanoseconds.
 pub fn now_ns() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0)
@@ -73,6 +73,8 @@ struct App {
     engine: Mutex<Engine>,
     journal: Mutex<JsonlDaily>,
     exec: Option<Arc<Exec>>,
+    /// Sim: decisions' orders to sign (never sent).
+    sign_tx: Option<tokio::sync::mpsc::UnboundedSender<SignReq>>,
     discovery: Discovery,
     state_path: PathBuf,
     summary: Mutex<Summary>,
@@ -133,11 +135,16 @@ fn window_info(asset: &str, open: i64, m: &Value) -> anyhow::Result<WindowInfo> 
 
 impl App {
     fn flush(&self) {
-        let (records, dirty) = {
+        let (records, dirty, signs) = {
             let mut e = self.engine.lock();
             let d = std::mem::take(&mut e.dirty);
-            (e.take_records(), d.then(|| serde_json::to_value(&e.p).ok()).flatten())
+            (e.take_records(), d.then(|| serde_json::to_value(&e.p).ok()).flatten(), e.take_sign_requests())
         };
+        if let Some(tx) = &self.sign_tx {
+            for r in signs {
+                let _ = tx.send(r);
+            }
+        }
         if !records.is_empty() {
             {
                 let mut sm = self.summary.lock();
@@ -339,10 +346,24 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Live trading only where Polymarket allows it from this host: its own
-/// geoblock answer, failing closed. France, the UK, the US and others are
-/// blocked or close-only; paper mode never asks.
-async fn geoblock_ok() -> anyhow::Result<String> {
+/// Polymarket's geoblock answer → the country, or why this host may not open
+/// positions. `allow` lists countries whose flag is known to cover the website
+/// only (Ireland: blocked on polymarket.com, while the CLOB API trades from
+/// AWS/Azure Dublin; verified live 2026-10/11).
+fn geoblock_verdict(v: &Value, allow: &[String]) -> anyhow::Result<String> {
+    let country = v.get("country").and_then(Value::as_str).unwrap_or("?").to_owned();
+    let flagged = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+    let any = flagged("blocked") || flagged("closeOnly") || flagged("close_only");
+    anyhow::ensure!(
+        !any || allow.iter().any(|a| a.eq_ignore_ascii_case(&country)),
+        "Polymarket does not allow opening positions from this host ({country}): {v}"
+    );
+    Ok(if any { format!("{country} (website flag, API allowed by PK_EG_GEO_ALLOW)") } else { country })
+}
+
+/// Orders only where Polymarket allows them from this host, failing closed.
+/// France, the UK, the US and others are blocked or close-only; plain paper never asks.
+async fn geoblock_ok(allow: &[String]) -> anyhow::Result<String> {
     let v: Value = reqwest::Client::builder()
         .user_agent(pk_feeds::discovery::USER_AGENT)
         .timeout(Duration::from_secs(10))
@@ -353,20 +374,92 @@ async fn geoblock_ok() -> anyhow::Result<String> {
         .error_for_status()?
         .json()
         .await?;
-    let country = v.get("country").and_then(Value::as_str).unwrap_or("?").to_owned();
-    let flagged = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
-    anyhow::ensure!(
-        !flagged("blocked") && !flagged("closeOnly") && !flagged("close_only"),
-        "Polymarket does not allow opening positions from this host ({country}): {v}"
-    );
-    Ok(country)
+    geoblock_verdict(&v, allow)
+}
+
+/// An order-path record (`OrderTiming`) as a journal body.
+fn timing_body(t: &pk_exec::OrderTiming) -> Value {
+    let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
+    if let Some(m) = v.as_object_mut() {
+        m.remove("type");
+        m.remove("t_ns");
+    }
+    v
+}
+
+/// Sim: one probe (post-only far under the bid, then its cancel), journaled as
+/// `eg_probe`; returns the post's round trip (decision → ack minus signing), µs.
+async fn probe_round(app: &App, sim: &SimExec, token: &str) -> Option<u64> {
+    match sim.probe_once(token).await {
+        Ok(out) => {
+            let mut rtt = None;
+            let mut e = app.engine.lock();
+            let t = now_ns();
+            if let Some(r) = &out.refused {
+                e.note(t, "eg_probe", serde_json::json!({"refused": r.to_string(), "token": token}));
+            }
+            for rec in &out.records {
+                if rec.kind == pk_exec::clob::Kind::Post && rec.ok {
+                    rtt = Some(rec.decision_to_ack_us.saturating_sub(rec.sign_us));
+                }
+                let mut b = timing_body(rec);
+                b["rtt_us"] = rtt.filter(|_| rec.kind == pk_exec::clob::Kind::Post).into();
+                e.note(t, "eg_probe", b);
+            }
+            if out.filled {
+                tracing::error!(token, "probe order FILLED: probes halted");
+                e.note(t, "eg_probe_fill", serde_json::json!({"token": token}));
+            }
+            rtt
+        }
+        Err(err) => {
+            app.engine.lock().note(now_ns(), "eg_probe", serde_json::json!({"error": format!("{err:#}"), "token": token}));
+            None
+        }
+    }
 }
 
 async fn check(cfg: Config) -> anyhow::Result<()> {
-    anyhow::ensure!(cfg.mode == Mode::Live, "check is for live settings (PK_EG_MODE=live, PK_EG_LIVE_CONFIRM=yes)");
-    println!("geoblock: allowed from {}", geoblock_ok().await?);
-    let exec = Exec::connect(&cfg).await?;
-    println!("authenticated; cash {:.2} pUSD; nothing was sent", exec.cash().await?);
+    anyhow::ensure!(
+        cfg.mode == Mode::Live || cfg.exec == ExecMode::Sim,
+        "check is for live (PK_EG_MODE=live, PK_EG_LIVE_CONFIRM=yes) or sim (PK_EG_EXEC=sim) settings"
+    );
+    println!("geoblock: allowed from {}", geoblock_ok(&cfg.geo_allow).await?);
+    if cfg.mode == Mode::Live {
+        let exec = Exec::connect(&cfg).await?;
+        println!("authenticated; cash {:.2} pUSD; nothing was sent", exec.cash().await?);
+        return Ok(());
+    }
+    let sim = SimExec::connect(&cfg).await?;
+    println!("authenticated; cash {:.2} pUSD", sim.cash().await?);
+    // A live BTC window's tokens, to sign against and probe.
+    let discovery = Discovery::new(&cfg.gamma_url, &cfg.kalshi_rest_url);
+    let now = now_ns() / NS;
+    let open = now - now.rem_euclid(WINDOW_S);
+    let m = discovery.poly_market("BTC", open).await?.ok_or_else(|| anyhow::anyhow!("no BTC window at {open}"))?;
+    let w = window_info("BTC", open, &m)?;
+    for _ in 0..3 {
+        println!("signed one FAK buy (not sent) in {} µs", sim.sign_only(&w.up_token, 0.5, 5.0).await?);
+    }
+    for tok in [&w.up_token, &w.down_token] {
+        let top = sim.clob.top(tok).await?;
+        let bid = top.best_bid.map(|b| b.to_string()).unwrap_or_default();
+        match pk_exec::probe::probe_spec(tok, &top, &sim.probe.limits, 0) {
+            Ok(spec) => {
+                println!("probe on {} (bid {bid}): post-only BUY {} @ {}", &tok[..12], spec.size, spec.price);
+                let out = sim.probe.run_once(tok, &top, std::time::Instant::now(), pk_exec::Trigger::Cadence).await;
+                for r in &out.records {
+                    println!("  {:?} ok={} status={} ack {} µs (sign {} µs) {}", r.kind, r.ok, r.status,
+                             r.decision_to_ack_us, r.sign_us, r.error.clone().unwrap_or_default());
+                }
+                anyhow::ensure!(!out.filled, "the probe FILLED: stop and look");
+                println!("open orders now: {}", sim.clob.open_orders().await?.len());
+                return Ok(());
+            }
+            Err(r) => println!("no probe on {} (bid {bid}): {r}", &tok[..12]),
+        }
+    }
+    println!("no side qualified for a probe now (both refused); signing worked");
     Ok(())
 }
 
@@ -374,7 +467,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     let state_path = cfg.state_dir.join("state.json");
     let persisted = load_state(&state_path)?;
     let exec = if cfg.mode == Mode::Live {
-        let country = geoblock_ok().await?;
+        let country = geoblock_ok(&cfg.geo_allow).await?;
         tracing::info!(country, "geoblock: allowed");
         let e = Arc::new(Exec::connect(&cfg).await?);
         tracing::warn!(cash = ?e.cash().await.ok(), "pk-endgame LIVE: real orders");
@@ -383,10 +476,23 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         tracing::info!("pk-endgame paper: decisions and fills are simulated, nothing is sent");
         None
     };
+    // Sim: the real wallet signs every decision's order (never sent) and probes
+    // that cannot fill time the order path; paper fills land at that arrival.
+    let sim = if cfg.exec == ExecMode::Sim {
+        let country = geoblock_ok(&cfg.geo_allow).await?;
+        let s = Arc::new(SimExec::connect(&cfg).await?);
+        tracing::warn!(country, cash = ?s.cash().await.ok(), hold_ms = cfg.taker_hold_ms,
+                       "pk-endgame SIM: orders signed, probes sent (post-only, cancelled), nothing can fill");
+        Some(s)
+    } else {
+        None
+    };
+    let (sign_tx, sign_rx) = tokio::sync::mpsc::unbounded_channel::<SignReq>();
     let app = Arc::new(App {
         engine: Mutex::new(Engine::new(cfg.clone(), persisted)),
         journal: Mutex::new(JsonlDaily::new(cfg.state_dir.join("journal"))),
         exec,
+        sign_tx: sim.as_ref().map(|_| sign_tx),
         discovery: Discovery::new(&cfg.gamma_url, &cfg.kalshi_rest_url),
         summary: Mutex::new(Summary::load(&cfg.state_dir.join("journal"), &cfg.epoch)),
         started_ns: now_ns(),
@@ -492,6 +598,105 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         }
     });
 
+    // Paper fills and exits at their own times, not the 100 ms clock's (5 ms resolution).
+    {
+        let a = app.clone();
+        tokio::spawn(async move {
+            let mut step = tokio::time::interval(Duration::from_millis(5));
+            step.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                step.tick().await;
+                let t = now_ns();
+                let ran = {
+                    let mut e = a.engine.lock();
+                    let due = e.next_due_ns().is_some_and(|d| d <= t);
+                    if due {
+                        e.fills_due(t);
+                    }
+                    due
+                };
+                if ran {
+                    a.flush();
+                }
+            }
+        });
+    }
+    if let Some(sim) = sim.clone() {
+        // Signing: every decision's order, timed; the running median is the sim's sign time.
+        let a = app.clone();
+        let s = sim.clone();
+        let mut rx = sign_rx;
+        tokio::spawn(async move {
+            // The first signature on a token waits for the SDK to fetch its market data (tick,
+            // neg-risk: 50-100 ms). A live bot warms that at window open, so cold signatures
+            // are journaled (`cold`) but kept out of the estimate.
+            let mut est = pk_exec::LatencyEstimator::new(2.0, 200, 3);
+            let mut seen = std::collections::HashSet::new();
+            while let Some(r) = rx.recv().await {
+                let cold = seen.insert(r.token.clone());
+                if seen.len() > 4096 {
+                    seen.clear();
+                }
+                let res = s.sign_only(&r.token, r.limit, r.shares).await;
+                let t = now_ns();
+                let mut e = a.engine.lock();
+                match res {
+                    Ok(us) => {
+                        if !cold {
+                            est.record(us);
+                            let now = est.current();
+                            if now.source == "measured" {
+                                e.set_sim_latency(Some((now.ms, now.n)), None);
+                            }
+                        }
+                        e.note(t, "eg_sign", serde_json::json!({"strat": r.strat, "id": r.id, "sign_us": us, "cold": cold,
+                                                                "limit": r.limit, "shares": r.shares}));
+                    }
+                    Err(err) => e.note(t, "eg_sign", serde_json::json!({"strat": r.strat, "id": r.id, "error": format!("{err:#}")})),
+                }
+            }
+        });
+        // Probes: one every PK_EG_PROBE_EVERY_S on the cheapest qualifying live book.
+        if cfg.probe_every_s > 0 {
+            let a = app.clone();
+            let (every, back, max_usd) = (cfg.probe_every_s, cfg.probe_back_ticks, cfg.probe_max_usd);
+            tokio::spawn(async move {
+                let mut est = pk_exec::LatencyEstimator::new(25.0, 200, 5);
+                loop {
+                    tokio::time::sleep(Duration::from_secs(every)).await;
+                    if sim.probe.halted() {
+                        continue;
+                    }
+                    let token = a.engine.lock().probe_token(now_ns(), back, max_usd);
+                    let Some(token) = token else { continue };
+                    if let Some(rtt) = probe_round(&a, &sim, &token).await {
+                        est.record(rtt);
+                        let now = est.current();
+                        if now.source == "measured" {
+                            a.engine.lock().set_sim_latency(None, Some((now.ms, now.n)));
+                        }
+                    }
+                    a.flush();
+                }
+            });
+        }
+        // The geoblock answer, every 10 minutes (journaled; a block shows on the page).
+        let a = app.clone();
+        let allow = cfg.geo_allow.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                let v = match geoblock_ok(&allow).await {
+                    Ok(c) => serde_json::json!({"ok": true, "country": c}),
+                    Err(e) => serde_json::json!({"ok": false, "error": format!("{e:#}")}),
+                };
+                a.engine.lock().note(now_ns(), "eg_geoblock", v);
+            }
+        });
+    } else {
+        drop(sign_rx);
+    }
+
     // The clock: entries, paper fills, kill and ack files, status.
     let kill = cfg.kill_file.clone();
     let ack = cfg.state_dir.join("ACK");
@@ -531,4 +736,24 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     save_state(&app.state_path, &serde_json::from_value(p)?);
     app.flush();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geoblock_allows_only_the_listed_website_flags() {
+        let allow = vec!["IE".to_string()];
+        let ie = serde_json::json!({"blocked": true, "ip": "x", "country": "IE", "region": "L"});
+        assert!(geoblock_verdict(&ie, &allow).unwrap().starts_with("IE"));
+        for c in ["US", "FR", "GB"] {
+            let v = serde_json::json!({"blocked": true, "country": c});
+            assert!(geoblock_verdict(&v, &allow).is_err(), "{c}");
+        }
+        let close = serde_json::json!({"blocked": false, "closeOnly": true, "country": "DE"});
+        assert!(geoblock_verdict(&close, &allow).is_err());
+        assert!(geoblock_verdict(&ie, &[]).is_err());
+        assert_eq!(geoblock_verdict(&serde_json::json!({"blocked": false, "country": "PT"}), &allow).unwrap(), "PT");
+    }
 }

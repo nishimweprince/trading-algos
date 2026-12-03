@@ -100,3 +100,64 @@ impl Exec {
         Ok(self.clob.balance(self.signature_type).await?.to_f64().unwrap_or(0.0))
     }
 }
+
+/// The simulated order path (`PK_EG_EXEC=sim`): the real wallet signs every
+/// decision's order (never sent), and post-only probes that cannot fill
+/// measure the round trip to the venue on a warm connection. Nothing here
+/// can buy: there is no `LiveExec`, and every probe goes through
+/// [`pk_exec::probe::probe_spec`]'s never-marketable guard.
+pub struct SimExec {
+    pub clob: Arc<ClobExec<SdkSigner>>,
+    pub probe: pk_exec::Probe<SdkSigner>,
+    pub signature_type: u8,
+}
+
+impl SimExec {
+    pub async fn connect(cfg: &Config) -> anyhow::Result<Self> {
+        let wallet = WalletConfig {
+            clob_url: cfg.clob_url.clone(),
+            private_key: cfg.private_key.clone().unwrap_or_default(),
+            funder: cfg.funder.clone(),
+            signature_type: cfg.signature_type,
+        };
+        let signer = Arc::new(SdkSigner::connect(&wallet).await?);
+        tracing::info!(address = %signer.address(), "endgame sim: order path authenticated (probes only)");
+        let http = WarmHttp::connect(WarmConfig::new(wallet.clob_url.parse()?)).await?;
+        http.spawn_maintenance();
+        let clob = Arc::new(ClobExec::new(http, signer, PresignCache::new(Duration::from_secs(10), 64)));
+        let limits = pk_exec::ProbeLimits {
+            back_ticks: cfg.probe_back_ticks,
+            max_notional: dec(cfg.probe_max_usd, 2),
+            max_open: 1,
+        };
+        let probe = pk_exec::Probe::new(clob.clone(), limits);
+        Ok(Self { clob, probe, signature_type: cfg.signature_type })
+    }
+
+    /// Signs (never sends) the FAK buy a live entry would send: the time it took, µs.
+    pub async fn sign_only(&self, token: &str, limit: f64, shares: f64) -> anyhow::Result<u64> {
+        use pk_exec::OrderSigner;
+        let spec = pk_exec::OrderSpec {
+            token: token.to_owned(),
+            side: pk_exec::Side::Buy,
+            price: dec(limit, 3),
+            size: dec(shares, 2),
+            tif: pk_exec::Tif::Fak,
+            post_only: false,
+        };
+        let t0 = Instant::now();
+        let signed = self.clob.signer.sign(&spec).await?;
+        drop(signed);
+        Ok(t0.elapsed().as_micros() as u64)
+    }
+
+    /// One probe on `token`: post (post-only, far under the bid), then cancel.
+    pub async fn probe_once(&self, token: &str) -> anyhow::Result<pk_exec::probe::ProbeOutcome> {
+        let top = self.clob.top(token).await?;
+        Ok(self.probe.run_once(token, &top, Instant::now(), pk_exec::Trigger::Cadence).await)
+    }
+
+    pub async fn cash(&self) -> anyhow::Result<f64> {
+        Ok(self.clob.balance(self.signature_type).await?.to_f64().unwrap_or(0.0))
+    }
+}

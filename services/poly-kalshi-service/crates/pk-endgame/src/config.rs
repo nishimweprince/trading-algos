@@ -13,9 +13,32 @@ pub enum Mode {
     Live,
 }
 
+/// How paper orders are filled and timed (paper mode only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exec {
+    /// Fill `paper_latency_ms` after the decision (no wallet needed).
+    Paper,
+    /// Realistic simulation: every decision's order is signed with the real
+    /// wallet (never sent); post-only probes that cannot fill measure the
+    /// order path; paper fills land at decision + sign + round trip + the
+    /// venue's taker hold. Needs the wallet settings.
+    Sim,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub mode: Mode,
+    pub exec: Exec,
+    /// Sim: Polymarket's hold on taker orders (not measurable by post-only probes).
+    pub taker_hold_ms: i64,
+    /// Sim: seconds between order-path probes (0 = no probes).
+    pub probe_every_s: u64,
+    /// Sim: a probe order's most notional (it never fills; it is cancelled at once).
+    pub probe_max_usd: f64,
+    /// Sim: how far under the best bid a probe rests, in ticks.
+    pub probe_back_ticks: u32,
+    /// Geoblock countries whose flag is known to be the website's only (the API trades).
+    pub geo_allow: Vec<String>,
     pub assets: Vec<String>,
     // --- the rule ---
     /// First second (before the close) an entry may fire.
@@ -176,6 +199,8 @@ pub struct KgConfig {
     pub before_close_s: i64,
     pub kalshi_max_spread: f64,
     pub shares: f64,
+    /// The traded size: one of `pk_core::hedge::RULES` (`flat` = `shares`).
+    pub size: String,
     pub exit_ms: i64,
     pub probe_ms: Vec<i64>,
     pub max_open_cost_usd: f64,
@@ -202,6 +227,11 @@ impl Config {
             "live" => Mode::Live,
             other => anyhow::bail!("PK_EG_MODE={other} is not paper or live"),
         };
+        let exec = match e.or("PK_EG_EXEC", "paper").to_lowercase().as_str() {
+            "paper" => Exec::Paper,
+            "sim" => Exec::Sim,
+            other => anyhow::bail!("PK_EG_EXEC={other} is not paper or sim"),
+        };
         let assets: Vec<String> = e
             .or("PK_EG_ASSETS", "BTC,ETH,SOL,XRP,BNB,DOGE,HYPE")
             .split(',')
@@ -215,6 +245,17 @@ impl Config {
         let kill_file = e.get("PK_EG_KILL_FILE").map(|p| expand(&p)).unwrap_or_else(|| state_dir.join("KILL"));
         let c = Config {
             mode,
+            exec,
+            taker_hold_ms: e.int("PK_EG_TAKER_HOLD_MS", 200)?,
+            probe_every_s: e.int("PK_EG_PROBE_EVERY_S", 15)?.max(0) as u64,
+            probe_max_usd: e.num("PK_EG_PROBE_MAX_USD", 1.0)?,
+            probe_back_ticks: e.int("PK_EG_PROBE_BACK_TICKS", 30)?.max(0) as u32,
+            geo_allow: e
+                .or("PK_EG_GEO_ALLOW", "IE")
+                .split(',')
+                .map(|a| a.trim().to_uppercase())
+                .filter(|a| !a.is_empty())
+                .collect(),
             assets,
             entry_from_s: e.int("PK_EG_ENTRY_FROM_S", 60)?,
             entry_until_s: e.int("PK_EG_ENTRY_UNTIL_S", 2)?,
@@ -253,6 +294,7 @@ impl Config {
                 before_close_s: e.int("PK_EG_KG_BEFORE_CLOSE_S", 60)?,
                 kalshi_max_spread: e.num("PK_EG_KG_KALSHI_MAX_SPREAD", 0.03)?,
                 shares: e.num("PK_EG_KG_SHARES", 10.0)?,
+                size: e.or("PK_EG_KG_SIZE", "flat").to_lowercase(),
                 exit_ms: e.int("PK_EG_KG_EXIT_MS", 2_000)?,
                 probe_ms: {
                     let raw = e.or("PK_EG_KG_PROBE_MS", "1000,5000,10000");
@@ -338,6 +380,13 @@ impl Config {
             anyhow::ensure!(0.0 < c.kg.min_edge && c.kg.min_edge < c.kg.max_edge, "need 0 < PK_EG_KG_MIN_EDGE < PK_EG_KG_MAX_EDGE");
             anyhow::ensure!(0.0 < c.kg.min_px && c.kg.min_px < c.kg.max_px && c.kg.max_px < 1.0, "need 0 < KG_MIN_PX < KG_MAX_PX < 1");
             anyhow::ensure!(c.kg.exit_ms > 0 && c.kg.shares >= 5.0, "PK_EG_KG_EXIT_MS > 0 and PK_EG_KG_SHARES ≥ 5");
+            anyhow::ensure!(
+                pk_core::hedge::RULES.contains(&c.kg.size.as_str()),
+                "PK_EG_KG_SIZE={} is not one of {:?}",
+                c.kg.size,
+                pk_core::hedge::RULES
+            );
+            anyhow::ensure!(c.kg.size == "flat" || c.study.on, "PK_EG_KG_SIZE={} needs PK_EG_STUDY=yes (its calibration)", c.kg.size);
             anyhow::ensure!(c.kg.after_open_s >= 0 && c.kg.before_close_s >= 0 && c.kg.after_open_s + c.kg.before_close_s < 900,
                             "PK_EG_KG_AFTER_OPEN_S + PK_EG_KG_BEFORE_CLOSE_S must leave part of the window");
         }
@@ -378,6 +427,16 @@ impl Config {
         }
         if let Some(a) = c.ui_addr {
             anyhow::ensure!(a.ip().is_loopback() || c.ui_token.is_some(), "PK_EG_UI_ADDR={a} is not loopback: set PK_EG_UI_TOKEN");
+        }
+        if c.exec == Exec::Sim {
+            anyhow::ensure!(c.mode == Mode::Paper, "PK_EG_EXEC=sim is a paper mode (PK_EG_MODE=paper)");
+            anyhow::ensure!(c.private_key.is_some(), "PK_EG_EXEC=sim signs with the wallet: set POLY_PRIVATE_KEY (or POLY_PRIVATE_KEY_FILE)");
+            anyhow::ensure!(c.signature_type <= 3, "POLY_SIGNATURE_TYPE must be 0..=3");
+            anyhow::ensure!(c.signature_type == 0 || c.funder.is_some(), "POLY_SIGNATURE_TYPE={} needs POLY_FUNDER", c.signature_type);
+            anyhow::ensure!((0..=1_000).contains(&c.taker_hold_ms), "PK_EG_TAKER_HOLD_MS must be 0..=1000");
+            anyhow::ensure!(c.probe_max_usd > 0.0 && c.probe_max_usd <= 3.0, "PK_EG_PROBE_MAX_USD must be in (0, 3]");
+            anyhow::ensure!(c.probe_back_ticks >= 10, "PK_EG_PROBE_BACK_TICKS must be at least 10 (a probe must never fill)");
+            anyhow::ensure!(c.probe_every_s == 0 || c.probe_every_s >= 5, "PK_EG_PROBE_EVERY_S must be 0 or at least 5");
         }
         if c.mode == Mode::Live {
             anyhow::ensure!(
@@ -463,6 +522,35 @@ mod tests {
             ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"),
         ]));
         assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn sim_needs_the_wallet_and_stays_paper() {
+        let off = ("PK_EG_KALSHI_FILTER", "no");
+        assert_eq!(Config::from_vars(vars(&[off])).unwrap().exec, Exec::Paper);
+        let e = Config::from_vars(vars(&[off, ("PK_EG_EXEC", "sim")])).unwrap_err();
+        assert!(e.to_string().contains("POLY_PRIVATE_KEY"), "{e}");
+        let wallet = [off, ("PK_EG_EXEC", "sim"), ("POLY_PRIVATE_KEY", "0xabc"), ("POLY_FUNDER", "0xdef")];
+        let c = Config::from_vars(vars(&wallet)).unwrap();
+        assert_eq!((c.exec, c.taker_hold_ms, c.probe_back_ticks, c.geo_allow.clone()), (Exec::Sim, 200, 30, vec!["IE".to_string()]));
+        let mut few = wallet.to_vec();
+        few.push(("PK_EG_PROBE_BACK_TICKS", "3"));
+        assert!(Config::from_vars(vars(&few)).is_err());
+        let mut live = wallet.to_vec();
+        live.extend([("PK_EG_MODE", "live"), ("PK_EG_LIVE_CONFIRM", "yes"), ("POLY_RELAYER_API_KEY", "k")]);
+        assert!(Config::from_vars(vars(&live)).unwrap_err().to_string().contains("paper mode"));
+    }
+
+    #[test]
+    fn kg_size_is_a_study_rule() {
+        let key = [("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"), ("PK_EG_KG", "yes")];
+        assert_eq!(Config::from_vars(vars(&key)).unwrap().kg.size, "flat");
+        let mut kc = key.to_vec();
+        kc.push(("PK_EG_KG_SIZE", "KELLY_C"));
+        assert_eq!(Config::from_vars(vars(&kc)).unwrap().kg.size, "kelly_c");
+        let mut bad = key.to_vec();
+        bad.push(("PK_EG_KG_SIZE", "kelly_x"));
+        assert!(Config::from_vars(vars(&bad)).is_err());
     }
 
     #[test]

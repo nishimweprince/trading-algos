@@ -51,6 +51,58 @@ pub struct Summary {
     first_ns: Option<i64>,
     /// The sizing and hedge study: strategy → its fills and settles.
     study: BTreeMap<String, StudyTally>,
+    /// `PK_EG_EXEC=sim`: probes, signatures, and the two Kalshi-lead fill models.
+    sim: SimTally,
+}
+
+const SIM_KEEP: usize = 500;
+
+#[derive(Default)]
+struct SimTally {
+    posts_ok: u64,
+    posts_err: u64,
+    cancels_ok: u64,
+    cancels_err: u64,
+    refused: u64,
+    probe_fills: u64,
+    last_error: Option<String>,
+    rtt_ms: VecDeque<f64>,
+    sign_ms: VecDeque<f64>,
+    sign_err: u64,
+    /// Kalshi-lead id → shares the sim fill got / the fixed-latency fill got.
+    kg_sim: HashMap<u64, f64>,
+    kg_ref: HashMap<u64, f64>,
+}
+
+fn push_keep(q: &mut VecDeque<f64>, x: f64) {
+    q.push_back(x);
+    while q.len() > SIM_KEEP {
+        q.pop_front();
+    }
+}
+
+fn quantile(q: &VecDeque<f64>, p: f64) -> Value {
+    if q.is_empty() {
+        return Value::Null;
+    }
+    let mut v: Vec<f64> = q.iter().copied().collect();
+    v.sort_by(f64::total_cmp);
+    round(v[((v.len() - 1) as f64 * p).round() as usize], 1)
+}
+
+impl SimTally {
+    fn view(&self) -> Value {
+        let both: Vec<u64> = self.kg_ref.keys().filter(|k| self.kg_sim.contains_key(k)).copied().collect();
+        let filled = |m: &HashMap<u64, f64>| both.iter().filter(|k| m.get(k).copied().unwrap_or(0.0) > 1e-9).count();
+        json!({
+            "probes": {"posted": self.posts_ok, "post_errors": self.posts_err, "cancelled": self.cancels_ok,
+                       "cancel_errors": self.cancels_err, "refused": self.refused, "fills": self.probe_fills,
+                       "last_error": self.last_error,
+                       "rtt_p50": quantile(&self.rtt_ms, 0.5), "rtt_p95": quantile(&self.rtt_ms, 0.95), "n": self.rtt_ms.len()},
+            "sign": {"p50": quantile(&self.sign_ms, 0.5), "p95": quantile(&self.sign_ms, 0.95), "n": self.sign_ms.len(), "errors": self.sign_err},
+            "kg_compare": {"decisions": both.len(), "filled_sim": filled(&self.kg_sim), "filled_fixed": filled(&self.kg_ref)},
+        })
+    }
 }
 
 #[derive(Default)]
@@ -195,8 +247,52 @@ impl Summary {
                 if kind == "st_fill" { t.fills.push(r.clone()) } else { t.settles.push(r.clone()) }
             }
             "kg_decision" if mine => self.kg_decisions.push(r.clone()),
-            "kg_fill" if mine => self.kg_fills += 1,
-            "kg_no_fill" if mine => self.kg_no_fills += 1,
+            "kg_fill" if mine => {
+                self.kg_fills += 1;
+                self.sim.kg_sim.insert(id, f(r, "shares"));
+            }
+            "kg_no_fill" if mine => {
+                self.kg_no_fills += 1;
+                self.sim.kg_sim.insert(id, 0.0);
+            }
+            "kg_ref_fill" if mine => {
+                self.sim.kg_ref.insert(id, f(r, "shares"));
+            }
+            "eg_sign" => match r.get("sign_us").and_then(Value::as_f64) {
+                // Cold first-signature-per-token times are journaled but not the sim's sign time.
+                Some(_) if r.get("cold").and_then(Value::as_bool) == Some(true) => {}
+                Some(us) => push_keep(&mut self.sim.sign_ms, us / 1e3),
+                None => self.sim.sign_err += 1,
+            },
+            "eg_probe_fill" => self.sim.probe_fills += 1,
+            "eg_probe" => {
+                let t = &mut self.sim;
+                if r.get("refused").is_some() {
+                    t.refused += 1;
+                } else if let Some(e) = r.get("error").and_then(Value::as_str).filter(|_| r.get("kind").is_none()) {
+                    t.posts_err += 1;
+                    t.last_error = Some(e.to_owned());
+                } else {
+                    let ok = r.get("ok").and_then(Value::as_bool) == Some(true);
+                    match (r.get("kind").and_then(Value::as_str), ok) {
+                        (Some("post"), true) => {
+                            t.posts_ok += 1;
+                            if let Some(us) = r.get("rtt_us").and_then(Value::as_f64) {
+                                push_keep(&mut t.rtt_ms, us / 1e3);
+                            }
+                        }
+                        (Some("post"), false) => {
+                            t.posts_err += 1;
+                            t.last_error = r.get("error").and_then(Value::as_str).map(str::to_owned);
+                        }
+                        (Some("cancel"), true) => t.cancels_ok += 1,
+                        _ => {
+                            t.cancels_err += 1;
+                            t.last_error = r.get("error").and_then(Value::as_str).map(str::to_owned);
+                        }
+                    }
+                }
+            }
             "kg_settle" if mine => self.kg_settles.push(r.clone()),
             "eg_shadow_decision" | "eg_shadow_fill" | "eg_shadow_no_fill" | "eg_shadow_settle" if mine => {
                 let rule = r.get("rule").and_then(Value::as_str).unwrap_or("?").to_owned();
@@ -610,6 +706,7 @@ impl Summary {
             "halts": self.halts,
             "shadows": self.shadow_table(),
             "kg": self.kg_table(now_s),
+            "sim": self.sim.view(),
             "study": self.study_table(),
         })
     }

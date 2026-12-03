@@ -182,6 +182,46 @@ hedged as above twice: on Kalshi's book **at the decision** and **at the fill**.
 **Not allowed before the read:** changing any value above, excluding coins,
 or reading a hedge result per coin.
 
+## Epoch 5: Dublin, simulated order path, Kalshi lead at kelly_c (registered 2026-12-03, before deployment)
+
+**Host.** Azure North Europe (Dublin), `20.234.122.108`. Polymarket's geoblock
+flags IE on the website only. The CLOB API trades from Dublin, so `PK_EG_GEO_ALLOW=IE`.
+Buffalo keeps running epoch 4 (fixed 250 ms) as the comparison.
+
+**Fill model (`PK_EG_EXEC=sim`).** A paper fill lands at
+decision + sign + round trip + taker hold, against the book then. That book is
+read on a 5 ms timer, not the 100 ms clock.
+- *sign*: the running p50 of signing each decision's real FAK order with the
+  wallet (the order is never sent).
+- *round trip*: the running p50 of post-only probes (30 ticks under the bid,
+  minimum size, ≤ $1, cancelled at once) on a warm HTTP/2 connection, one every 15 s.
+- *taker hold*: 200 ms fixed (`PK_EG_TAKER_HOLD_MS`), from the October Dublin FAK
+  acks (190–225 ms). Probes can't measure it; the owner chose this over real FAK canaries.
+
+Each decision journals the components (`lat`). Each Kalshi-lead decision is
+also filled at the old fixed 250 ms (`kg_ref_fill`).
+
+**The Kalshi-lead rule's traded size is `kelly_c`** (`PK_EG_KG_SIZE`). The
+owner chose it. Caps: $50 a trade, $100 a window, $1,000 bankroll. Open cost cap
+`PK_EG_KG_MAX_OPEN_COST_USD=300`. A decision sized under 5 shares is gated
+`size_min`. Exits sell the traded size into the bids, so they pay their real depth.
+The study's flat rule stays 10 shares; every other rule is still computed beside it.
+Every other rule value is epoch 4's.
+
+**Read, once, at 300 settled Kalshi-lead fills:**
+1. Primary: the traded 2 s exit's dollar P&L > 0, window-clustered t ≥ 2,
+   worst drawdown < $300.
+2. Reported beside it, not able to pass alone: the 10 s exit, holding, each
+   study rule hedged at the fill, and the sim vs fixed-250 ms fill rate on the
+   same decisions.
+3. The endgame rule keeps epoch 4's H1 read on this host's sample.
+
+**Kill conditions (any one stops the run and is reported):** any probe fill
+(`eg_probe_fill`); probe cancel errors > 1%; geoblock check failing.
+
+**Not allowed before the read:** changing the hold, the size rule, the caps,
+or any epoch 4 value; excluding coins or hours.
+
 ## The weekly re-fit
 
 `eg_refit.py` fits the sd multiplier per seconds-left band from the latest

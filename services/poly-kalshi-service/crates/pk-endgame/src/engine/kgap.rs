@@ -10,15 +10,18 @@
 //! From `after_open_s` after the open to `before_close_s` before the close,
 //! on every Kalshi or Polymarket book change: buy the side whose ask is
 //! `min_edge`..=`max_edge` under Kalshi's mid for that side after the taker
-//! fee, once per coin-window, 10 shares, a FAK limit at the ask + 1¢ capped at
-//! `min_net_edge` of edge. Paper fills land `paper_latency_ms` later against
-//! the book then. The position is sold into the bids `exit_ms` after the fill
+//! fee, once per coin-window, `PK_EG_KG_SIZE` shares (10 flat, or a study
+//! rule such as kelly_c), a FAK limit at the ask + 1¢ capped at `min_net_edge`
+//! of edge. Paper fills land `paper_latency_ms` later against the book then
+//! (`PK_EG_EXEC=sim`: at the simulated order path's arrival, with a
+//! `kg_ref_fill` at the fixed latency beside it). The position is sold into the bids `exit_ms` after the fill
 //! (the traded exit); exits at `probe_ms` and holding to settlement are
 //! journaled beside it. Separate from the endgame rule's positions, P&L and halt.
 //!
 //! | Journal record | |
 //! |---|---|
 //! | `kg_decision`, `kg_fill`, `kg_no_fill` | an entry and what its paper order got |
+//! | `kg_ref_fill` | sim: the same order filled at the fixed paper latency |
 //! | `kg_exit` | a sale into the bids at one delay (`traded` = the rule's exit) |
 //! | `kg_settle` | Polymarket's outcome: the traded P&L, holding's, and each exit's |
 
@@ -65,6 +68,32 @@ pub(super) struct KgOrder {
     edge: f64,
     decision_ns: i64,
     fill_at_ns: i64,
+}
+
+impl KgOrder {
+    pub(super) fn fill_at_ns(&self) -> i64 {
+        self.fill_at_ns
+    }
+}
+
+/// Sim: a Kalshi-lead decision also filled at the fixed paper latency, so the
+/// two fill models are compared on the same decisions (`kg_ref_fill`).
+#[derive(Clone, Debug)]
+pub(super) struct KgRef {
+    id: u64,
+    asset: usize,
+    open: i64,
+    token: String,
+    limit: f64,
+    shares: f64,
+    decision_ns: i64,
+    at_ns: i64,
+}
+
+impl KgRef {
+    pub(super) fn at_ns(&self) -> i64 {
+        self.at_ns
+    }
 }
 
 /// A sale of `shares` into `book`'s bids: (sold, proceeds, fee).
@@ -161,8 +190,12 @@ impl Engine {
         let tick = tick_for(ask);
         let cap = fair - fee - kg.min_net_edge;
         let limit = floor_to((ask + self.cfg.limit_offset).min(cap), tick).max(ask);
-        let shares = kg.shares;
-        if self.kg_open_cost() + limit * shares > kg.max_open_cost_usd + 1e-9 {
+        let max_open_cost = kg.max_open_cost_usd;
+        let (shares, size_target) = self.kg_size(i, open, up, ask + fee, fair, t_ns);
+        if shares < 5.0 - 1e-9 {
+            return gate(self, "size_min");
+        }
+        if self.kg_open_cost() + limit * shares > max_open_cost + 1e-9 {
             return gate(self, "max_open_cost");
         }
         let Some(book) = self.books.get(w.token(up)) else { return };
@@ -170,6 +203,7 @@ impl Engine {
         let bid = book.best_bid();
         let book_age_ms = book.last_update_ns.map(|u| (t_ns - u) / 1_000_000);
         let paper_latency_ns = self.cfg.paper_latency_ms * 1_000_000;
+        let fill_delay_ns = self.fill_delay_ns();
         {
             let ws = self.wstate.entry((i, open)).or_default();
             ws.kg_entered = true;
@@ -185,9 +219,25 @@ impl Engine {
                    "trigger": trigger, "kalshi_bid": r4(kq.bid), "kalshi_ask": r4(kq.ask), "kalshi_side": r4(fair),
                    "kalshi_age_ms": kq.age_ms, "ask": ask, "bid": bid, "fee": r6(fee), "edge": r6(edge),
                    "limit": r4(limit), "shares": shares, "book_age_ms": book_age_ms, "poly_silence_ms": poly_silence_ms,
-                   "instant_shares": r4(instant.0), "instant_usd": r4(instant.1), "epoch": self.cfg.epoch, "mode": "paper"}),
+                   "instant_shares": r4(instant.0), "instant_usd": r4(instant.1), "epoch": self.cfg.epoch, "mode": "paper",
+                   "size_rule": self.cfg.kg.size, "size_target": r4(size_target), "lat": self.lat_json()}),
         );
-        self.study_open("kg", id, i, open, up, limit, fair, ask + fee, shares, t_ns);
+        // The study sizes every rule itself; its flat rule stays the configured share count.
+        self.study_open("kg", id, i, open, up, limit, fair, ask + fee, self.cfg.kg.shares, t_ns);
+        let token = w.token(up).to_owned();
+        self.want_sign("kg", id, &token, limit, shares);
+        if self.sim.on {
+            self.kg_ref.push(KgRef {
+                id,
+                asset: i,
+                open,
+                token: token.clone(),
+                limit,
+                shares,
+                decision_ns: t_ns,
+                at_ns: t_ns + paper_latency_ns,
+            });
+        }
         self.kg_pending.push(KgOrder {
             id,
             asset: i,
@@ -198,8 +248,27 @@ impl Engine {
             shares,
             edge,
             decision_ns: t_ns,
-            fill_at_ns: t_ns + paper_latency_ns,
+            fill_at_ns: t_ns + fill_delay_ns,
         });
+    }
+
+    /// The traded size for a Kalshi-lead entry: `(shares, the rule's target)`.
+    /// `flat` is `PK_EG_KG_SHARES`; any other rule is the study's, with its
+    /// trade and window caps (the window's dollars already used by this rule's
+    /// study twin count), rounded down to 0.01 share.
+    fn kg_size(&self, i: usize, open: i64, up: bool, c: f64, q: f64, t_ns: i64) -> (f64, f64) {
+        let kg = &self.cfg.kg;
+        if kg.size == "flat" {
+            return (kg.shares, kg.shares);
+        }
+        let caps = self.size_caps();
+        let beta = self.p.study_cal.get("kg").copied().unwrap_or_default().beta(caps.kelly_shrink, self.cfg.study.cal_prior_n);
+        let x = pk_core::hedge::SizeInput { c, q, q_cons: self.cons_q(i, open, up, c, t_ns), beta, flat: kg.shares };
+        let rule = pk_core::hedge::RULES.iter().copied().find(|r| *r == kg.size).unwrap_or("flat");
+        let tgt = pk_core::hedge::target(rule, &x, &caps);
+        let used = self.study_used.get(&("kg", open, rule)).copied().unwrap_or(0.0);
+        let want = pk_core::hedge::capped(rule, tgt, c, used, &caps);
+        (((want * 100.0) + 1e-9).floor() / 100.0, tgt)
     }
 
     /// The clock: due paper fills, then due exits.
@@ -208,6 +277,21 @@ impl Engine {
         self.kg_pending = keep;
         for o in due {
             self.kg_fill(o, t_ns);
+        }
+        let (due, keep): (Vec<KgRef>, Vec<KgRef>) = self.kg_ref.drain(..).partition(|o| o.at_ns <= t_ns);
+        self.kg_ref = keep;
+        for o in due {
+            let Some(w) = self.windows.get(&(o.asset, o.open)).cloned() else { continue };
+            let book = self.books.get(&o.token);
+            let (shares, usd, fee) =
+                book.map(|b| walk(b, o.limit, o.shares, w.fee_rate, w.fee_exponent)).unwrap_or((0.0, 0.0, 0.0));
+            self.record(
+                t_ns,
+                "kg_ref_fill",
+                json!({"id": o.id, "asset": w.asset, "open": o.open, "held_ms": (t_ns - o.decision_ns) / 1_000_000,
+                       "ask_now": book.and_then(Book::best_ask), "shares": r4(shares), "usd": r4(usd), "fee": r6(fee),
+                       "avg": if shares > 0.0 { r4(usd / shares) } else { Value::Null }, "epoch": self.cfg.epoch}),
+            );
         }
         for n in 0..self.p.kg.len() {
             loop {

@@ -61,6 +61,7 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
   </div>
   <section><h2>Cumulative P&amp;L</h2><p class="muted" id="chart-note"></p><div class="chart" id="chart"></div></section>
   <section><h2>Recent decisions</h2><p class="muted" id="recent-note"></p><div id="recent"></div></section>
+  <section id="sim-sec" hidden><h2>Order path (simulation)</h2><p class="muted">Every decision's order is signed with the real wallet and never sent. Post-only probe orders that cannot fill (far under the bid, cancelled at once) time the round trip to Polymarket. A paper fill lands at decision + sign + round trip + the venue's taker hold, against the book then. Kalshi-lead decisions are also filled at the old fixed latency, for comparison.</p><dl id="sim-kpi"></dl></section>
   <section><h2>Kalshi lead (the Polymarket US pattern)</h2><p class="muted" id="kg-note"></p><dl id="kg-kpi"></dl><div id="kg"></div><h3>Why windows did not trade, last 24 hours</h3><div id="kg-gates"></div></section>
   <section><h2>Sizing rules and Kalshi hedge</h2><p class="muted" id="study-note"></p>
     <p><label>Strategy <select id="study-strat"></select></label></p>
@@ -270,9 +271,22 @@ function render(s) {
     { h: "Result", v: (r) => r.status === "settled" ? (r.won ? "Won" : "Lost") : r.status === "open" ? "Open" : r.status === "missed" ? "—" : "Waiting" },
     { h: "Net (USD)", v: (r) => r.pnl != null ? usd(r.pnl).replace(" USD", "") : "—" },
   ], recent, "No decisions yet. Entries fire in the last 60 seconds when the model beats an ask of at most 0.70 by 4–12¢ after the fee, and Kalshi agrees."));
+  const sim = s.sim || {}, lat = live.lat || {};
+  $("sim-sec").hidden = live.exec !== "sim";
+  if (live.exec === "sim") {
+    const pr = sim.probes || {}, sg = sim.sign || {}, cmp = sim.kg_compare || {};
+    pairs("sim-kpi", [
+      ["Fill lands after", `${fx(lat.arrival_ms, 0)} ms = sign ${fx(lat.sign_ms, 1)} + round trip ${fx(lat.rtt_ms, 1)} + taker hold ${fx(lat.hold_ms, 0)}`],
+      ["Round trip (probes)", `p50 ${fx(pr.rtt_p50, 1)} ms · p95 ${fx(pr.rtt_p95, 1)} ms · ${pr.n ?? 0} kept`],
+      ["Probes", `${pr.posted ?? 0} posted, ${pr.cancelled ?? 0} cancelled, ${pr.post_errors ?? 0} post errors, ${pr.cancel_errors ?? 0} cancel errors, ${pr.refused ?? 0} refused · fills ${pr.fills ?? 0} (must stay 0)`],
+      ["Signing", `p50 ${fx(sg.p50, 1)} ms · p95 ${fx(sg.p95, 1)} ms · ${sg.n ?? 0} signed, ${sg.errors ?? 0} errors`],
+      ["Kalshi lead: simulated vs fixed", `${cmp.filled_sim ?? 0} vs ${cmp.filled_fixed ?? 0} filled of ${cmp.decisions ?? 0} decisions`],
+      ["Last error", pr.last_error || "—"],
+    ]);
+  }
   const kg = s.kg || {};
   const rd = kg.read || {};
-  $("kg-note").textContent = "From 60 s after the open to 60 s before the close, buy the side 5–15¢ under Kalshi's mid for the same window after the fee (Kalshi spread ≤ 3¢), once per coin-window, 10 shares on paper; sell into the bids 2 s after the fill. Holding to settlement and exits at 1, 5 and 10 s are scored on the same fills. Separate from the endgame rule. "
+  $("kg-note").textContent = "From 60 s after the open to 60 s before the close, buy the side 5–15¢ under Kalshi's mid for the same window after the fee (Kalshi spread ≤ 3¢), once per coin-window, " + (live.kg_size && live.kg_size !== "flat" ? live.kg_size + " size" : "10 shares") + " on paper; sell into the bids 2 s after the fill. Holding to settlement and exits at 1, 5 and 10 s are scored on the same fills. Separate from the endgame rule. "
     + `Pre-registered read (PREREG KG-1): ${rd.have ?? 0} of ${rd.need ?? 300} settled — ${rd.verdict || "collecting"}.`;
   pairs("kg-kpi", [
     ["Decisions", `${kg.decisions ?? 0} (${kg.decisions_today ?? 0} today)`],

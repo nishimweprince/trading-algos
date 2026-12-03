@@ -115,13 +115,25 @@ impl SdkSigner {
     }
 }
 
+/// True for ids in Polymarket's protocol-v2 position namespace: bits 40..104 are zero (the
+/// same test as the official Python SDK's `is_v2_position_id`). Legacy CTF token ids are
+/// keccak hashes, so those bits are set with overwhelming probability.
+pub fn is_v2_position_id(id: U256) -> bool {
+    let mask: U256 = U256::from(u64::MAX) << 40usize;
+    (id & mask).is_zero()
+}
+
 impl OrderSigner for SdkSigner {
     async fn sign(&self, spec: &OrderSpec) -> anyhow::Result<SignedBody> {
         let t0 = Instant::now();
-        let signable = self
-            .client
-            .limit_order()
-            .token_id(U256::from_str(&spec.token)?)
+        let id = U256::from_str(&spec.token)?;
+        let builder = self.client.limit_order();
+        // Protocol-v2 position ids (e.g. the crypto up/down markets) settle on Exchange V3 and
+        // must be signed against its domain; the SDK only does that for `position_id`. Signing
+        // them as `token_id` uses the server's default version (2) and is refused as
+        // "signature does not match order hash".
+        let builder = if is_v2_position_id(id) { builder.position_id(id) } else { builder.token_id(id) };
+        let signable = builder
             .side(match spec.side {
                 Side::Buy => SdkSide::Buy,
                 Side::Sell => SdkSide::Sell,
@@ -142,5 +154,19 @@ impl OrderSigner for SdkSigner {
 
     fn creds(&self) -> &L2Creds {
         &self.creds
+    }
+}
+
+#[cfg(test)]
+mod position_id_tests {
+    use super::*;
+
+    #[test]
+    fn crypto_up_down_ids_are_v2_positions_and_ctf_tokens_are_not() {
+        // A BTC up/down id seen 2026-12-03 (0x14b6…0001) and a legacy keccak CTF token id.
+        let pos = U256::from_str("585554898562059314436874915228150587654096832259491433089806882151749124097").unwrap();
+        let ctf = U256::from_str("71321045679252212594626385532706912750332728571942532289631379312455583992563").unwrap();
+        assert!(is_v2_position_id(pos));
+        assert!(!is_v2_position_id(ctf));
     }
 }

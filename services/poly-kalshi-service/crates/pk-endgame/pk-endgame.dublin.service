@@ -1,0 +1,27 @@
+[Unit]
+Description=pk-endgame epoch 5 SIM (paper fills at the measured order path; orders signed, probes cancelled) on the Dublin VM, page on 127.0.0.1:8095
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pkeg
+Group=pkeg
+WorkingDirectory=/opt/pk-endgame
+# Secrets: the wallet (POLY_*) and the Kalshi key id. They win over --env.
+EnvironmentFile=/etc/pk-endgame/poly.env
+EnvironmentFile=/etc/pk-endgame/kalshi.env
+ExecStart=/opt/pk-endgame/bin/pk-endgame --env /etc/pk-endgame.env run
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=20
+Nice=0
+MemoryMax=1G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/pk-endgame/data
+
+[Install]
+WantedBy=multi-user.target

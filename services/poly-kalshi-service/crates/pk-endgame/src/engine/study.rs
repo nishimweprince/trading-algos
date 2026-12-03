@@ -139,7 +139,7 @@ impl Engine {
 
     /// Kalshi's near side for a buy at all-in `c`: Up is worth at least the
     /// Yes bid, Down at least 1 − the Yes ask; the gap halves every `half_ms` of book age.
-    fn cons_q(&self, i: usize, open: i64, up: bool, c: f64, t_ns: i64) -> f64 {
+    pub(super) fn cons_q(&self, i: usize, open: i64, up: bool, c: f64, t_ns: i64) -> f64 {
         match self.kalshi_quote(i, open, t_ns) {
             Some(k) => {
                 let near = if up { k.bid } else { 1.0 - k.ask };
@@ -183,7 +183,7 @@ impl Engine {
             q_cons,
             c,
             flat,
-            fill_at_ns: t_ns + self.cfg.paper_latency_ms * 1_000_000,
+            fill_at_ns: t_ns + self.fill_delay_ns(),
             k_dec,
         });
     }
@@ -248,7 +248,7 @@ impl Engine {
             "st_fill",
             json!({"strat": o.strat, "ref_id": o.ref_id, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" },
                    "q": r6(o.q), "q_cons": r6(o.q_cons), "c": r6(o.c), "beta": r4(beta), "limit": r4(o.limit),
-                   "filled": filled, "k_dec": book_v(&o.k_dec), "k_fill": book_v(&k_fill), "rules": rules,
+                   "filled": filled, "lat": self.lat_json(), "k_dec": book_v(&o.k_dec), "k_fill": book_v(&k_fill), "rules": rules,
                    "epoch": self.cfg.epoch}),
         );
         if filled {

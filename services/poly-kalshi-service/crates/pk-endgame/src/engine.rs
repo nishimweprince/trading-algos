@@ -182,6 +182,39 @@ pub enum Action {
     Redeem { condition_id: String },
 }
 
+/// The simulated order path (`PK_EG_EXEC=sim`): a paper fill lands at
+/// decision + sign + round trip + taker hold. Sign and round trip are the
+/// running medians of signatures made on each decision and of post-only
+/// probes on the real order path; until measured they are the seeds below.
+/// The book this host sees trails the venue by about half the round trip,
+/// and the order reaches it after the other half, so the book to fill
+/// against is the local one at the full round trip.
+#[derive(Clone, Debug, Serialize)]
+pub struct SimLat {
+    pub on: bool,
+    pub sign_ms: f64,
+    pub sign_n: usize,
+    pub rtt_ms: f64,
+    pub rtt_n: usize,
+    pub hold_ms: f64,
+}
+
+impl SimLat {
+    pub fn arrival_ms(&self) -> f64 {
+        self.sign_ms + self.rtt_ms + self.hold_ms
+    }
+}
+
+/// A decision's order, to be signed (never sent) by the runtime.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignReq {
+    pub strat: &'static str,
+    pub id: u64,
+    pub token: String,
+    pub limit: f64,
+    pub shares: f64,
+}
+
 /// What a live order got back.
 #[derive(Clone, Debug, Default)]
 pub struct LiveResult {
@@ -345,6 +378,11 @@ pub struct Engine {
     /// Dollars each (strategy, window open, rule) has used toward its window cap.
     study_used: HashMap<(&'static str, i64, &'static str), f64>,
     inflight: HashMap<u64, Order>,
+    /// Sim: the order path's timing (see [`SimLat`]).
+    pub sim: SimLat,
+    sign_queue: Vec<SignReq>,
+    /// Sim: each Kalshi-lead decision also filled at the fixed paper latency, for comparison.
+    kg_ref: Vec<kgap::KgRef>,
     pub p: Persisted,
     killed: bool,
     last_grid: Vec<i64>,
@@ -412,6 +450,8 @@ fn kalshi_leg(h: Option<&pk_core::hedge::Hedge>, up: bool, outcome: &str, kalshi
 impl Engine {
     pub fn new(cfg: Config, persisted: Persisted) -> Self {
         let n = cfg.assets.len();
+        let sim_on = cfg.exec == crate::config::Exec::Sim;
+        let hold_ms = cfg.taker_hold_ms as f64;
         Self {
             cfg,
             series: vec![Series::default(); n],
@@ -433,6 +473,16 @@ impl Engine {
             study_pending: Vec::new(),
             study_used: HashMap::new(),
             inflight: HashMap::new(),
+            sim: SimLat {
+                on: sim_on,
+                sign_ms: 2.0,
+                sign_n: 0,
+                rtt_ms: 25.0,
+                rtt_n: 0,
+                hold_ms,
+            },
+            sign_queue: Vec::new(),
+            kg_ref: Vec::new(),
             p: persisted,
             killed: false,
             last_grid: vec![0; n],
@@ -449,6 +499,82 @@ impl Engine {
             m.insert("t_ns".into(), t_ns.into());
         }
         self.records.push(body);
+    }
+
+    /// A record from the runtime (probes, signatures), in the same journal.
+    pub fn note(&mut self, t_ns: i64, kind: &str, body: Value) {
+        self.record(t_ns, kind, body);
+    }
+
+    /// Decision → the book a paper order fills against, in ns.
+    pub fn fill_delay_ns(&self) -> i64 {
+        if self.sim.on {
+            (self.sim.arrival_ms() * 1e6).round() as i64
+        } else {
+            self.cfg.paper_latency_ms * 1_000_000
+        }
+    }
+
+    /// The latency components behind a decision's fill time, for its record.
+    pub fn lat_json(&self) -> Value {
+        if self.sim.on {
+            json!({"mode": "sim", "sign_ms": r4(self.sim.sign_ms), "rtt_ms": r4(self.sim.rtt_ms),
+                   "hold_ms": r4(self.sim.hold_ms), "arrival_ms": r4(self.sim.arrival_ms()),
+                   "sign_n": self.sim.sign_n, "rtt_n": self.sim.rtt_n})
+        } else {
+            json!({"mode": "paper", "arrival_ms": self.cfg.paper_latency_ms})
+        }
+    }
+
+    /// Updates the measured parts of the simulated order path.
+    pub fn set_sim_latency(&mut self, sign: Option<(f64, usize)>, rtt: Option<(f64, usize)>) {
+        if let Some((ms, n)) = sign {
+            self.sim.sign_ms = ms;
+            self.sim.sign_n = n;
+        }
+        if let Some((ms, n)) = rtt {
+            self.sim.rtt_ms = ms;
+            self.sim.rtt_n = n;
+        }
+    }
+
+    /// Orders decided since the last call, to sign (sim only).
+    pub fn take_sign_requests(&mut self) -> Vec<SignReq> {
+        std::mem::take(&mut self.sign_queue)
+    }
+
+    pub(super) fn want_sign(&mut self, strat: &'static str, id: u64, token: &str, limit: f64, shares: f64) {
+        if self.sim.on {
+            self.sign_queue.push(SignReq { strat, id, token: token.to_owned(), limit, shares });
+        }
+    }
+
+    /// The earliest paper fill or Kalshi-lead exit still to do, in ns.
+    pub fn next_due_ns(&self) -> Option<i64> {
+        let a = self.pending.iter().map(|o| o.fill_at_ns);
+        let b = self.kg_pending.iter().map(|o| o.fill_at_ns());
+        let c = self.study_pending.iter().map(|o| o.fill_at_ns);
+        let d = self.kg_ref.iter().map(|o| o.at_ns());
+        let e = self.p.kg.iter().filter_map(|p| p.due.first().map(|&d| p.entry_ns + d * 1_000_000));
+        a.chain(b).chain(c).chain(d).chain(e).min()
+    }
+
+    /// Paper fills and Kalshi-lead exits that are due (also run on each clock step).
+    pub fn fills_due(&mut self, t_ns: i64) {
+        self.kg_tick(t_ns);
+        let due: Vec<Order> = {
+            let (due, keep): (Vec<Order>, Vec<Order>) = self.pending.drain(..).partition(|o| o.fill_at_ns <= t_ns);
+            self.pending = keep;
+            due
+        };
+        for o in due {
+            if o.shadow.is_some() {
+                self.shadow_fill(o, t_ns);
+            } else {
+                self.paper_fill(o, t_ns);
+            }
+        }
+        self.study_tick(t_ns);
     }
 
     /// The journal records written since the last call.
@@ -491,6 +617,32 @@ impl Engine {
             .filter(|w| w.close() > now_s - 5 && w.open <= now_s + WINDOW_S)
             .flat_map(|w| [w.up_token.clone(), w.down_token.clone()])
             .collect()
+    }
+
+    /// A token for an order-path probe: on a live window, the side whose
+    /// probe (minimum size, `back_ticks` under its best bid) costs least,
+    /// within `max_usd` and at least one tick. None when no book qualifies.
+    pub fn probe_token(&self, t_ns: i64, back_ticks: u32, max_usd: f64) -> Option<String> {
+        let now_s = t_ns / NS;
+        let mut best: Option<(f64, String)> = None;
+        for w in self.windows.values().filter(|w| w.open <= now_s && w.close() > now_s + 30) {
+            for tok in [&w.up_token, &w.down_token] {
+                let Some(b) = self.books.get(tok) else { continue };
+                if b.snapshot_ns.is_none() || b.last_update_ns.is_none_or(|u| t_ns - u > 30 * NS) {
+                    continue;
+                }
+                let Some(bid) = b.best_bid() else { continue };
+                if !(0.05..=0.95).contains(&bid) {
+                    continue;
+                }
+                let px = bid - 0.01 * back_ticks as f64;
+                let usd = px * 5.0;
+                if px >= 0.01 - 1e-9 && usd <= max_usd + 1e-9 && best.as_ref().is_none_or(|(u, _)| usd < *u) {
+                    best = Some((usd, tok.clone()));
+                }
+            }
+        }
+        best.map(|b| b.1)
     }
 
     /// Kalshi markets whose books are needed (the same windows as [`Self::wanted_tokens`]).
@@ -791,20 +943,7 @@ impl Engine {
             }
             self.evaluate_kg(i, t_ns, "tick");
         }
-        self.kg_tick(t_ns);
-        let due: Vec<Order> = {
-            let (due, keep): (Vec<Order>, Vec<Order>) = self.pending.drain(..).partition(|o| o.fill_at_ns <= t_ns);
-            self.pending = keep;
-            due
-        };
-        for o in due {
-            if o.shadow.is_some() {
-                self.shadow_fill(o, t_ns);
-            } else {
-                self.paper_fill(o, t_ns);
-            }
-        }
-        self.study_tick(t_ns);
+        self.fills_due(t_ns);
         actions
     }
 
@@ -1016,9 +1155,13 @@ impl Engine {
                 "ask": ask, "ask_size": ask_size, "bid": bid, "other_ask": other_ask,
                 "fee": r6(fee), "edge": r6(edge), "limit": r4(limit), "shares": shares,
                 "instant_shares": r4(instant.0), "instant_usd": r4(instant.1), "instant_fee": r6(instant.2),
-                "mode": if live { "live" } else { "paper" },
+                "mode": if live { "live" } else { "paper" }, "lat": self.lat_json(),
             }),
         );
+        if !live {
+            let token = w.token(up).to_owned();
+            self.want_sign("endgame", id, &token, limit, shares);
+        }
         self.study_open("endgame", id, i, open, up, limit, p, ask + fee, shares, t_ns);
         let order = Order {
             id,
@@ -1029,7 +1172,7 @@ impl Engine {
             limit,
             shares,
             decision_ns: t_ns,
-            fill_at_ns: t_ns + self.cfg.paper_latency_ms * 1_000_000,
+            fill_at_ns: t_ns + self.fill_delay_ns(),
             instant,
             shadow: None,
         };
@@ -1118,7 +1261,7 @@ impl Engine {
                 limit,
                 shares,
                 decision_ns: t_ns,
-                fill_at_ns: t_ns + self.cfg.paper_latency_ms * 1_000_000,
+                fill_at_ns: t_ns + self.fill_delay_ns(),
                 instant,
                 shadow: Some((r.name, edge, ask)),
             });
@@ -1472,6 +1615,9 @@ impl Engine {
             "price_age_ms": ages,
             "price_src": self.cfg.assets.iter().zip(&self.price_src).map(|(a, s)| (a.clone(), Value::from(*s))).collect::<serde_json::Map<String, Value>>(),
             "epoch": self.cfg.epoch,
+            "exec": if self.sim.on { "sim" } else { "paper" },
+            "lat": self.lat_json(),
+            "kg_size": self.cfg.kg.size,
             "kalshi_filter": self.cfg.kalshi_filter,
             "kalshi_age_ms": if self.k_last_frame_ns > 0 { Value::from((t_ns - self.k_last_frame_ns) / 1_000_000) } else { Value::Null },
             "kalshi_books": self.kbooks.values().filter(|b| b.snapshot).count(),
@@ -2217,6 +2363,85 @@ mod tests {
         assert!(st[0]["exits"]["10000"]["pnl"].as_f64().is_some());
         assert!(e.p.kg.is_empty());
         assert!(e.p.realized.is_empty()); // the endgame rule's P&L is untouched
+    }
+
+    fn kg_sim_engine(extra: &[(&str, &str)]) -> Engine {
+        let mut kv = vec![("PK_EG_KG", "yes"), ("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"),
+                          ("PK_EG_EXEC", "sim"), ("POLY_PRIVATE_KEY", "0xabc"), ("POLY_FUNDER", "0xdef")];
+        kv.extend_from_slice(extra);
+        let mut e = Engine::new(cfg_with(&kv), Persisted::default());
+        e.set_window(window(), OPEN * NS);
+        e
+    }
+
+    #[test]
+    fn sim_fill_lands_at_sign_plus_round_trip_plus_hold() {
+        let mut e = kg_sim_engine(&[]);
+        e.set_sim_latency(Some((3.0, 10)), Some((20.0, 10)));
+        assert_eq!(e.fill_delay_ns(), 223 * 1_000_000);
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        let d = kinds(&e.take_records(), "kg_decision");
+        assert_eq!(d[0]["lat"]["arrival_ms"].as_f64().unwrap(), 223.0);
+        assert_eq!(d[0]["lat"]["mode"], "sim");
+        // The decision's order is queued for signing, at the traded size.
+        let signs = e.take_sign_requests();
+        assert_eq!(signs.len(), 1);
+        assert_eq!((signs[0].strat, signs[0].token.as_str(), signs[0].shares), ("kg", "UP", 10.0));
+        assert_eq!(e.next_due_ns(), Some(t + 223 * 1_000_000));
+        // Another buyer lifts the ask 240 ms after the decision: the sim
+        // order (223 ms) is filled, the fixed-latency one (250 ms) is not.
+        e.fills_due(t + 223 * 1_000_000);
+        e.on_poly(&book_frame("UP", 0.58, 0.60, 100.0), t + 240 * 1_000_000);
+        e.fills_due(t + 250 * 1_000_000);
+        let recs = e.take_records();
+        assert_eq!(kinds(&recs, "kg_fill")[0]["shares"].as_f64().unwrap(), 10.0);
+        let r = kinds(&recs, "kg_ref_fill");
+        assert_eq!(r[0]["shares"].as_f64().unwrap(), 0.0);
+        assert_eq!(r[0]["held_ms"], 250);
+    }
+
+    #[test]
+    fn plain_paper_keeps_the_fixed_latency_and_signs_nothing() {
+        let mut e = kg_engine();
+        assert_eq!(e.fill_delay_ns(), 250 * 1_000_000);
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        assert!(e.take_sign_requests().is_empty());
+        e.fills_due(t + 250 * 1_000_000);
+        let recs = e.take_records();
+        assert_eq!(kinds(&recs, "kg_fill").len(), 1);
+        assert!(kinds(&recs, "kg_ref_fill").is_empty());
+    }
+
+    #[test]
+    fn kelly_c_trades_its_size_and_exits_walk_all_of_it() {
+        let mut e = kg_sim_engine(&[("PK_EG_KG_SIZE", "kelly_c"), ("PK_EG_KG_MAX_OPEN_COST_USD", "300")]);
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 500.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 500.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        let d = kinds(&e.take_records(), "kg_decision");
+        let shares = d[0]["shares"].as_f64().unwrap();
+        assert_eq!(d[0]["size_rule"], "kelly_c");
+        assert!(shares > 10.0, "kelly_c sizes up on a 6¢ edge: {}", d[0]);
+        assert!(shares * 0.54 <= 50.0 + 1e-6, "the $50 Kelly trade cap");
+        let fill_t = t + e.fill_delay_ns();
+        e.fills_due(fill_t);
+        assert_eq!(kinds(&e.take_records(), "kg_fill")[0]["shares"].as_f64().unwrap(), shares);
+        // A thin bid: the 1 s exit sells only what the bids hold.
+        e.on_poly(&book_frame("UP", 0.58, 0.59, 12.0), fill_t + 500 * 1_000_000);
+        e.fills_due(fill_t + NS);
+        let ex = kinds(&e.take_records(), "kg_exit");
+        assert_eq!(ex[0]["shares"].as_f64().unwrap(), shares);
+        assert_eq!(ex[0]["sold"].as_f64().unwrap(), 12.0);
     }
 
     #[test]
