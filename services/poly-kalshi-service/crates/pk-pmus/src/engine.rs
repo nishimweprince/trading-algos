@@ -781,7 +781,11 @@ impl Engine {
         let tick = if w.tick > 0.0 { w.tick } else { 0.01 };
         let cap = fair - fee - self.cfg.min_net_edge;
         let limit = floor_to((px + self.cfg.limit_offset).min(cap), tick).max(px);
-        let shares = self.cfg.shares.max(w.min_qty);
+        let shares = match self.traded_size(open, fair, px + fee) {
+            Some(n) if n >= w.min_qty => n,
+            Some(_) => return gate(self, "kelly_zero"),
+            None => self.cfg.shares.max(w.min_qty),
+        };
         let q_cons_v = cons_q(up, &k, px + fee, self.cfg.cons_age_half_ms);
         if self.open_cost() + limit * shares > self.cfg.max_open_cost_usd + 1e-9 {
             return gate(self, "max_open_cost");
@@ -918,6 +922,20 @@ impl Engine {
         );
     }
 
+    /// The traded size under `PK_PU_SIZE=kelly_q`: quarter Kelly on the bankroll at
+    /// all-in cost `c`, under the Kelly per-trade cap and what the window has left
+    /// (filled quarter-Kelly dollars plus orders still pending in it). `None` = flat.
+    fn traded_size(&self, open: i64, fair: f64, c: f64) -> Option<f64> {
+        if self.cfg.size_rule != "kelly_q" || c <= 0.0 {
+            return None;
+        }
+        let used = self.window_alt.get(&open).and_then(|m| m.get("kelly_q")).copied().unwrap_or(0.0)
+            + self.pending.values().filter(|o| o.open == open).map(|o| o.limit * o.shares).sum::<f64>();
+        let room = (self.cfg.kelly_window_usd - used).max(0.0);
+        let target = 0.25 * kelly_f(fair, c) * self.cfg.bankroll_usd / c;
+        Some(target.min(self.cfg.kelly_trade_usd / c).min(room / c).max(0.0))
+    }
+
     /// Each sizing rule's fill against the levels at or under the limit (sorted by price).
     fn size_rules(&mut self, o: &Order, levels: &[(f64, f64)], got: f64) -> BTreeMap<String, Alt> {
         let c = o.px + o.fee;
@@ -940,7 +958,8 @@ impl Engine {
                 _ => 0.25 * kelly_f(q_cal, c) * b / c,
             };
             let want = if rule == "flat" {
-                got
+                // The traded fill when flat is traded; else 10 shares walked as a what-if.
+                if self.cfg.size_rule == "flat" { got } else { self.cfg.shares.min(depth) }
             } else {
                 // Kelly rules have their own dollar caps; the rest keep the bankroll fractions.
                 let (trade, window) = if rule.starts_with("kelly") {
@@ -1516,6 +1535,37 @@ mod tests {
         let s = e.take_records().into_iter().find(|r| r["type"] == "pu_settle").unwrap();
         assert!(s["alt"]["tiers"]["pnl"].as_f64().unwrap() > 9.0);
         assert_eq!(s["entry_day"], day_of(OPEN + 300));
+    }
+
+    #[test]
+    fn quarter_kelly_is_the_traded_size_when_chosen() {
+        let mut e = engine_with(&[("PK_PU_MIN_EDGE", "0.03"), ("PK_PU_SHADOW_MIN_EDGE", "0.02"), ("PK_PU_SIZE", "kelly_q"),
+                                  ("PK_PU_MAX_OPEN_COST_USD", "250")]);
+        let t = (OPEN + 300) * NS;
+        kalshi(&mut e, 0.62, 0.64, t); // fair 0.63
+        e.on_pm_quote(0, OPEN, Some(0.50), Some(0.52), None, t);
+        let acts = e.tick(t);
+        let d = &decisions(&mut e)[0];
+        let c = 0.52 + 0.0695 * 0.52 * 0.48;
+        let target = 0.25 * kelly_f(0.63, c) * 1000.0 / c; // ≈ 93.2
+        assert!(target > 50.0 / c);
+        let want = 50.0 / c; // the $50 per-trade cap binds (≈ 93.05)
+        assert!((d["shares"].as_f64().unwrap() - want).abs() < 1e-6, "{d}");
+        // Deep book: the position is the quarter-Kelly size; flat 10 is the what-if.
+        e.on_book(acts[0].id, &[(0.50, 10.0)], &[(0.52, 500.0)], t + 150_000_000);
+        let f = e.take_records().into_iter().find(|r| r["type"] == "pu_fill").unwrap();
+        assert!((f["shares"].as_f64().unwrap() - want).abs() < 1e-3); // journaled to 4 decimals
+        assert!((f["sizes"]["kelly_q"]["shares"].as_f64().unwrap() - want).abs() < 1e-3);
+        assert_eq!(f["sizes"]["flat"]["shares"].as_f64().unwrap(), 10.0);
+        // The window's $100 has ~$50 used: the next coin is held to what is left.
+        let used = want * 0.52 + f["sizes"]["kelly_q"]["fee"].as_f64().unwrap();
+        let room = (100.0 - used) / c;
+        assert!((e.traded_size(OPEN, 0.63, c).unwrap() - room.min(want)).abs() < 1e-6);
+        e.window_alt.get_mut(&OPEN).unwrap().insert("kelly_q", 80.0);
+        assert!((e.traded_size(OPEN, 0.63, c).unwrap() - 20.0 / c).abs() < 1e-6);
+        e.window_alt.get_mut(&OPEN).unwrap().insert("kelly_q", 100.0);
+        assert_eq!(e.traded_size(OPEN, 0.63, c), Some(0.0));
+        assert!(Config::from_vars(vars(&[("PK_PU_SIZE", "kelly_x")])).is_err());
     }
 
     #[test]
