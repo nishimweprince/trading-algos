@@ -5,6 +5,7 @@ pub mod book;
 pub mod decision;
 pub mod exit;
 pub mod fees;
+pub mod hedge;
 pub mod journal;
 pub mod leadlag;
 pub mod ledger;

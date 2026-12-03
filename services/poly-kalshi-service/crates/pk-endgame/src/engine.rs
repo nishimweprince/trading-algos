@@ -27,6 +27,7 @@
 //! | `eg_feed` | a feed dropped, went silent or reconnected |
 //! | `kg_*` | the Kalshi-lead rule (the Polymarket US pattern), see `kgap` |
 //! | `eg_shadow_decision`, `eg_shadow_fill`, `eg_shadow_no_fill`, `eg_shadow_settle` | a shadow rule ([`SHADOWS`]): its own entry, paper fill and P&L, never traded |
+//! | `st_fill`, `st_settle` | the sizing and Kalshi-hedge study of every strategy's decisions, see `study` |
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -38,10 +39,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{Config, Mode};
-use crate::model::{Series, fair, fair_from};
+use crate::model::{Series, fair};
 
 mod kgap;
+mod study;
 pub use kgap::KgPos;
+pub use study::StudyPos;
 
 pub const NS: i64 = 1_000_000_000;
 pub const WINDOW_S: i64 = 900;
@@ -95,6 +98,12 @@ pub struct Position {
     /// The rule set it was entered under ("1" before epochs were recorded).
     #[serde(default = "epoch_one")]
     pub epoch: String,
+    /// The paper Kalshi hedge bought at the fill (epoch 4), part of the P&L.
+    #[serde(default)]
+    pub hedge: Option<pk_core::hedge::Hedge>,
+    /// The Polymarket leg's P&L alone, once settled.
+    #[serde(default)]
+    pub pnl_pm: Option<f64>,
 }
 
 fn epoch_one() -> String {
@@ -142,6 +151,9 @@ pub struct ShadowPos {
     pub fee: f64,
     pub edge: f64,
     pub ask: f64,
+    /// The paper Kalshi hedge bought at the fill (epoch 4), part of the P&L.
+    #[serde(default)]
+    pub hedge: Option<pk_core::hedge::Hedge>,
 }
 
 /// An order between the decision and its fill.
@@ -211,12 +223,11 @@ impl KBook {
     }
 }
 
-/// Spot mids from one venue for one asset: the newest and ~15 s of history.
+/// One venue's newest spot mid for one asset.
 #[derive(Default)]
 struct Spot {
     mid: f64,
     last_ns: i64,
-    hist: std::collections::VecDeque<(i64, f64)>,
 }
 
 impl Spot {
@@ -226,21 +237,19 @@ impl Spot {
         }
         self.mid = mid;
         self.last_ns = t_ns;
-        self.hist.push_back((t_ns, mid));
-        while self.hist.front().is_some_and(|h| h.0 < t_ns - 15 * NS) {
-            self.hist.pop_front();
-        }
     }
 
-    /// The mid in force at `t_ns` (the newest at or before it).
-    fn at(&self, t_ns: i64) -> Option<f64> {
-        let i = self.hist.partition_point(|h| h.0 <= t_ns);
-        (i > 0).then(|| self.hist[i - 1].1)
-    }
 }
 
 /// Spot venues, in order of preference for the adjusted model.
 pub const SPOT_VENUES: [&str; 2] = ["cb", "bn"];
+
+/// A coin's quote counts as fresh for this long after its last frame.
+const SPOT_FRESH_NS: i64 = 3 * NS;
+/// A quiet coin's last quote is carried into each new second for at most this
+/// long, and only while its venue is still sending frames for other coins:
+/// Coinbase's `ticker` speaks only on trades, so a quiet book is not a stale one.
+const SPOT_CARRY_NS: i64 = 60 * NS;
 
 #[derive(Default)]
 struct WinState {
@@ -277,6 +286,8 @@ struct Counters {
     kalshi_frames: u64,
     kalshi_resets: u64,
     spot_frames: u64,
+    /// Seconds filled by carrying a quiet coin's last quote.
+    carried: u64,
 }
 
 /// The persisted part (`state.json`).
@@ -297,6 +308,12 @@ pub struct Persisted {
     pub kg: Vec<KgPos>,
     #[serde(default)]
     pub next_kg_id: u64,
+    /// The sizing and hedge study's open positions (every strategy).
+    #[serde(default)]
+    pub study: Vec<StudyPos>,
+    /// Per strategy: the fit behind `kelly_cal`.
+    #[serde(default)]
+    pub study_cal: BTreeMap<String, pk_core::hedge::Cal>,
 }
 
 pub struct Engine {
@@ -316,8 +333,17 @@ pub struct Engine {
     k_last_frame_ns: i64,
     /// `spot[asset][venue]`, venues as [`SPOT_VENUES`].
     spot: Vec<[Spot; 2]>,
+    /// Per asset: Coinbase mid ÷ Binance mid (EWMA), so a Binance fallback stays on Coinbase's level.
+    basis: Vec<Option<f64>>,
+    /// Per asset: the venue behind the newest model price.
+    price_src: Vec<&'static str>,
+    /// Newest frame from each spot venue, any coin (is the socket alive?).
+    venue_last_ns: [i64; 2],
     pending: Vec<Order>,
     kg_pending: Vec<kgap::KgOrder>,
+    study_pending: Vec<study::StudyOrder>,
+    /// Dollars each (strategy, window open, rule) has used toward its window cap.
+    study_used: HashMap<(&'static str, i64, &'static str), f64>,
     inflight: HashMap<u64, Order>,
     pub p: Persisted,
     killed: bool,
@@ -371,6 +397,18 @@ fn walk(book: &Book, limit: f64, shares: f64, rate: f64, exponent: f64) -> (f64,
     (got, usd, fee)
 }
 
+/// How long after the close a hedged window waits for Kalshi's own result
+/// before its Kalshi leg settles on Polymarket's (`kalshi_fallback`).
+const KALSHI_WAIT_S: i64 = 1_800;
+
+/// The Kalshi leg's P&L: the opposite side pays $1 a share when Kalshi
+/// resolves against the Polymarket side (Polymarket's result when Kalshi has none).
+fn kalshi_leg(h: Option<&pk_core::hedge::Hedge>, up: bool, outcome: &str, kalshi: Option<&str>) -> f64 {
+    let Some(h) = h else { return 0.0 };
+    let k_wins = (kalshi.unwrap_or(outcome) == "yes") != up;
+    (if k_wins { h.got } else { 0.0 }) - h.usd - h.fee
+}
+
 impl Engine {
     pub fn new(cfg: Config, persisted: Persisted) -> Self {
         let n = cfg.assets.len();
@@ -387,8 +425,13 @@ impl Engine {
             breach_noted: None,
             k_last_frame_ns: 0,
             spot: (0..n).map(|_| [Spot::default(), Spot::default()]).collect(),
+            basis: vec![None; n],
+            price_src: vec![""; n],
+            venue_last_ns: [0; 2],
             pending: Vec::new(),
             kg_pending: Vec::new(),
+            study_pending: Vec::new(),
+            study_used: HashMap::new(),
             inflight: HashMap::new(),
             p: persisted,
             killed: false,
@@ -529,52 +572,78 @@ impl Engine {
     }
 
     /// A Coinbase `ticker` (`venue` "cb") or Binance `bookTicker` (`venue` "bn")
-    /// frame. Recorded only: no rule reads spot.
-    pub fn on_spot_frame(&mut self, venue: &str, text: &str, t_ns: i64) {
-        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+    /// frame: the model's price (epoch 4). Each second's price is Coinbase's mid
+    /// while it is fresh (≤ 3 s), else Binance's scaled by the running
+    /// Coinbase/Binance ratio. Returns the asset whose price it set.
+    pub fn on_spot_frame(&mut self, venue: &str, text: &str, t_ns: i64) -> Option<usize> {
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return None };
         let num = |k: &str| v.get(k).and_then(|x| x.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| x.as_f64()));
-        let (asset, bid, ask) = match venue {
+        let (asset, bid, ask): (String, Option<f64>, Option<f64>) = match venue {
             "cb" if v.get("type").and_then(Value::as_str) == Some("ticker") => {
-                let Some(p) = v.get("product_id").and_then(Value::as_str) else { return };
+                let p = v.get("product_id").and_then(Value::as_str)?;
                 (p.split('-').next().unwrap_or_default().to_owned(), num("best_bid"), num("best_ask"))
             }
             "bn" => {
-                let Some(sym) = v.get("s").and_then(Value::as_str) else { return };
+                let sym = v.get("s").and_then(Value::as_str)?;
                 (sym.trim_end_matches("USDT").to_owned(), num("b"), num("a"))
             }
-            _ => return,
+            _ => return None,
         };
-        let (Some(b), Some(a)) = (bid, ask) else { return };
-        let Some(i) = self.asset_index(&asset) else { return };
-        let Some(j) = SPOT_VENUES.iter().position(|x| *x == venue) else { return };
-        self.spot[i][j].push((a + b) / 2.0, t_ns);
-        self.counters.spot_frames += 1;
-    }
-
-    /// The spot-adjusted price for the seconds still to come: the newest
-    /// Chainlink tick moved by spot's change since that tick's second.
-    /// (adjusted price, venue, spot move in bp). Fresh spot only (≤ 3 s).
-    fn spot_adjusted(&self, i: usize, t_ns: i64) -> Option<(f64, &'static str, f64)> {
-        let (sec, px) = self.series[i].last()?;
-        for (j, venue) in SPOT_VENUES.iter().enumerate() {
-            let sp = &self.spot[i][j];
-            if sp.last_ns == 0 || t_ns - sp.last_ns > 3 * NS {
-                continue;
-            }
-            // Chainlink stamps the second it observed; take spot at its middle.
-            let Some(then) = sp.at(sec * NS + NS / 2) else { continue };
-            let ratio = sp.mid / then;
-            return Some((px * ratio, venue, (ratio - 1.0) * 1e4));
+        let (Some(b), Some(a)) = (bid, ask) else { return None };
+        let i = self.asset_index(&asset)?;
+        let j = SPOT_VENUES.iter().position(|x| *x == venue)?;
+        if !(a >= b && b > 0.0) {
+            return None;
         }
-        None
+        self.spot[i][j].push((a + b) / 2.0, t_ns);
+        self.venue_last_ns[j] = self.venue_last_ns[j].max(t_ns);
+        self.counters.spot_frames += 1;
+        let fresh = |s: &Spot| s.last_ns > 0 && t_ns - s.last_ns <= SPOT_FRESH_NS;
+        let (cb, bn) = (&self.spot[i][0], &self.spot[i][1]);
+        if fresh(cb) && fresh(bn) {
+            let r = cb.mid / bn.mid;
+            self.basis[i] = Some(self.basis[i].map_or(r, |x| x + 0.01 * (r - x)));
+        }
+        let (px, src) = self.spot_price(i, t_ns)?;
+        self.price_src[i] = src;
+        self.series[i].push(t_ns.div_euclid(NS), px, t_ns);
+        self.counters.ticks += 1;
+        Some(i)
     }
 
-    /// The same model as the rule's, from the spot-adjusted price. Data only.
-    fn model_spot(&self, i: usize, open: i64, t_ns: i64) -> Option<(f64, &'static str, f64)> {
-        let (_, k, sigma, mult) = self.model(i, open, t_ns).ok()?;
-        let (s_adj, venue, move_bp) = self.spot_adjusted(i, t_ns)?;
-        let f = fair_from(&self.series[i], k, open + WINDOW_S, sigma * mult, self.cfg.sd_floor, Some(s_adj))?;
-        Some((f.p_up, venue, move_bp))
+    /// The model's price for coin `i` now: Coinbase's mid when its quote is
+    /// fresh, else Binance's × the basis when fresh, else the newer of the two
+    /// quotes carried (≤ 60 s, its venue still sending frames).
+    fn spot_price(&self, i: usize, t_ns: i64) -> Option<(f64, &'static str)> {
+        let (cb, bn) = (&self.spot[i][0], &self.spot[i][1]);
+        let scaled = |s: &Spot, j: usize| if j == 0 { s.mid } else { s.mid * self.basis[i].unwrap_or(1.0) };
+        let fresh = |s: &Spot| s.last_ns > 0 && t_ns - s.last_ns <= SPOT_FRESH_NS;
+        if fresh(cb) {
+            return Some((cb.mid, "cb"));
+        }
+        if fresh(bn) {
+            return Some((scaled(bn, 1), "bn"));
+        }
+        let j = if cb.last_ns >= bn.last_ns { 0 } else { 1 };
+        let s = &self.spot[i][j];
+        let alive = t_ns - self.venue_last_ns[j] <= SPOT_FRESH_NS;
+        (s.last_ns > 0 && alive && t_ns - s.last_ns <= SPOT_CARRY_NS).then(|| (scaled(s, j), SPOT_VENUES[j]))
+    }
+
+    /// Carries each coin's price into the current second when no frame has
+    /// written it yet (a quiet book holds its price; the settlement average is
+    /// over seconds, not over trades). A later frame in the second overwrites it.
+    fn carry_spot(&mut self, t_ns: i64) {
+        let sec = t_ns.div_euclid(NS);
+        for i in 0..self.series.len() {
+            if self.series[i].last().is_some_and(|(s, _)| s < sec) {
+                if let Some((px, src)) = self.spot_price(i, t_ns) {
+                    self.price_src[i] = src;
+                    self.series[i].push(sec, px, t_ns);
+                    self.counters.carried += 1;
+                }
+            }
+        }
     }
 
     fn spot_json(&self, i: usize, t_ns: i64) -> Value {
@@ -585,20 +654,13 @@ impl Engine {
                 m.insert((*venue).into(), json!({"mid": sp.mid, "age_ms": (t_ns - sp.last_ns) / 1_000_000}));
             }
         }
-        if let Some((p, venue, mv)) = self.model_spot_cached(i, t_ns) {
-            m.insert("p_up".into(), r6(p));
-            m.insert("src".into(), venue.into());
-            m.insert("move_bp".into(), r4(mv));
-        }
+        m.insert("src".into(), self.price_src[i].into());
+        m.insert("basis".into(), self.basis[i].map(r6).unwrap_or(Value::Null));
         Value::Object(m)
     }
 
-    fn model_spot_cached(&self, i: usize, t_ns: i64) -> Option<(f64, &'static str, f64)> {
-        let now_s = t_ns / NS;
-        let open = now_s - now_s.rem_euclid(WINDOW_S);
-        self.model_spot(i, open, t_ns)
-    }
-
+    /// A price point straight into the model's series (tests; spot frames do this live).
+    #[cfg(test)]
     pub fn on_tick(&mut self, asset: usize, sec: i64, px: f64, t_ns: i64) {
         if let Some(s) = self.series.get_mut(asset) {
             s.push(sec, px, t_ns);
@@ -685,7 +747,13 @@ impl Engine {
     }
 
     fn open_cost(&self) -> f64 {
-        let held: f64 = self.p.positions.iter().filter(|p| p.outcome.is_none()).map(|p| p.usd + p.fee).sum();
+        let held: f64 = self
+            .p
+            .positions
+            .iter()
+            .filter(|p| p.outcome.is_none())
+            .map(|p| p.usd + p.fee + p.hedge.map_or(0.0, |h| h.usd + h.fee))
+            .sum();
         let waiting: f64 =
             self.pending.iter().chain(self.inflight.values()).filter(|o| o.shadow.is_none()).map(|o| o.limit * o.shares).sum();
         held + waiting
@@ -693,6 +761,7 @@ impl Engine {
 
     /// One clock step: closes, the closing-stretch grid, entries, paper fills.
     pub fn tick(&mut self, t_ns: i64) -> Vec<Action> {
+        self.carry_spot(t_ns);
         let mut actions = Vec::new();
         let now_s = t_ns / NS;
         let now_f = t_ns as f64 / NS as f64;
@@ -735,6 +804,7 @@ impl Engine {
                 self.paper_fill(o, t_ns);
             }
         }
+        self.study_tick(t_ns);
         actions
     }
 
@@ -776,9 +846,9 @@ impl Engine {
         }
         let s = &self.series[i];
         if t_ns - s.last_arrival_ns > self.cfg.max_tick_age_ms * 1_000_000 {
-            return Err("stale_chainlink");
+            return Err("stale_price");
         }
-        let (last_sec, _) = s.last().ok_or("no_chainlink")?;
+        let (last_sec, _) = s.last().ok_or("no_price")?;
         let sigma = s.sigma(last_sec, self.cfg.sigma_window_s, self.cfg.sigma_min_n).ok_or("no_sigma")?;
         let left_s = close as f64 - t_ns as f64 / NS as f64;
         let mult = if left_s > self.cfg.sd_mult_from_s as f64 { sd_mult_early } else { 1.0 };
@@ -916,7 +986,6 @@ impl Engine {
         let ask_size = book.asks.get(&px_key(ask)).copied();
         let bid = book.best_bid();
         let other_ask = self.books.get(w.token(!up)).and_then(Book::best_ask);
-        let spot_p = self.model_spot(i, open, t_ns);
         let (last_sec, s) = self.series[i].last()?;
         let tick_age_ms = (t_ns - self.series[i].last_arrival_ns) / 1_000_000;
         let book_age_ms = book.last_update_ns.map(|u| (t_ns - u) / 1_000_000);
@@ -941,7 +1010,7 @@ impl Engine {
                 "kalshi_mid": kq.map(|q| r4(q.mid)), "kalshi_side": k_side.map(r4), "kalshi_margin": k_margin.map(r6),
                 "kalshi_spread": kq.map(|q| r4(q.ask - q.bid)), "kalshi_age_ms": kq.map(|q| q.age_ms),
                 "epoch": self.cfg.epoch,
-                "spot_p_up": spot_p.map(|x| r6(x.0)), "spot_src": spot_p.map(|x| x.1), "spot_move_bp": spot_p.map(|x| r4(x.2)),
+                "price_src": self.price_src[i],
                 "s": s, "s_sec": last_sec, "tick_age_ms": tick_age_ms,
                 "book_age_ms": book_age_ms, "poly_silence_ms": poly_silence_ms, "trigger": trigger,
                 "ask": ask, "ask_size": ask_size, "bid": bid, "other_ask": other_ask,
@@ -950,6 +1019,7 @@ impl Engine {
                 "mode": if live { "live" } else { "paper" },
             }),
         );
+        self.study_open("endgame", id, i, open, up, limit, p, ask + fee, shares, t_ns);
         let order = Order {
             id,
             asset: i,
@@ -1038,6 +1108,7 @@ impl Engine {
                        "ask": ask, "bid": bid, "fee": r6(fee), "edge": r6(edge), "limit": r4(limit), "shares": shares,
                        "instant_shares": r4(instant.0), "epoch": self.cfg.epoch}),
             );
+            self.study_open(r.name, sid, i, open, up, limit, p, ask + fee, shares, t_ns);
             self.pending.push(Order {
                 id: sid,
                 asset: i,
@@ -1061,7 +1132,8 @@ impl Engine {
         let ask_now = book.and_then(Book::best_ask);
         let (shares, usd, fee) =
             book.map(|b| walk(b, o.limit, o.shares, w.fee_rate, w.fee_exponent)).unwrap_or((0.0, 0.0, 0.0));
-        let body = json!({"rule": rule, "sid": o.id, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" },
+        let (hedge, hedge_v) = self.paper_hedge(o.asset, o.open, o.up, shares, usd + fee, t_ns);
+        let body = json!({"rule": rule, "sid": o.id, "hedge": hedge_v, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" },
                           "limit": r4(o.limit), "ask_now": ask_now, "shares": r4(shares), "usd": r4(usd), "fee": r6(fee),
                           "avg": if shares > 0.0 { r4(usd / shares) } else { Value::Null }, "epoch": self.cfg.epoch});
         if shares > 1e-9 {
@@ -1077,6 +1149,7 @@ impl Engine {
                 fee,
                 edge,
                 ask,
+                hedge,
             });
             self.dirty = true;
         } else {
@@ -1084,7 +1157,8 @@ impl Engine {
         }
     }
 
-    fn book_position(&mut self, o: &Order, shares: f64, usd: f64, fee: f64, live: bool, t_ns: i64) {
+    #[allow(clippy::too_many_arguments)]
+    fn book_position(&mut self, o: &Order, shares: f64, usd: f64, fee: f64, live: bool, hedge: Option<pk_core::hedge::Hedge>, t_ns: i64) {
         let Some(w) = self.windows.get(&(o.asset, o.open)) else { return };
         let pos = Position {
             id: o.id,
@@ -1103,6 +1177,8 @@ impl Engine {
             redeemed: false,
             redeem_tries: 0,
             epoch: self.cfg.epoch.clone(),
+            hedge,
+            pnl_pm: None,
         };
         self.p.positions.push(pos);
         self.dirty = true;
@@ -1115,17 +1191,18 @@ impl Engine {
         let (shares, usd, fee) =
             book.map(|b| walk(b, o.limit, o.shares, w.fee_rate, w.fee_exponent)).unwrap_or((0.0, 0.0, 0.0));
         let held_ms = (t_ns - o.decision_ns) / 1_000_000;
+        let (hedge, hedge_v) = self.paper_hedge(o.asset, o.open, o.up, shares, usd + fee, t_ns);
         let body = json!({
             "id": o.id, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" },
             "mode": "paper", "limit": r4(o.limit), "ask_now": ask_now, "held_ms": held_ms,
             "shares": r4(shares), "usd": r4(usd), "fee": r6(fee),
             "avg": if shares > 0.0 { r4(usd / shares) } else { Value::Null },
-            "instant_shares": r4(o.instant.0), "instant_usd": r4(o.instant.1),
+            "instant_shares": r4(o.instant.0), "instant_usd": r4(o.instant.1), "hedge": hedge_v,
         });
         if shares > 1e-9 {
             self.counters.fills += 1;
             self.record(t_ns, "eg_fill", body);
-            self.book_position(&o, shares, usd, fee, false, t_ns);
+            self.book_position(&o, shares, usd, fee, false, hedge, t_ns);
         } else {
             self.counters.no_fills += 1;
             self.record(t_ns, "eg_no_fill", body);
@@ -1148,7 +1225,7 @@ impl Engine {
         if r.shares > 1e-9 {
             self.counters.fills += 1;
             self.record(t_ns, "eg_fill", body);
-            self.book_position(&o, r.shares, r.usd, fee, true, t_ns);
+            self.book_position(&o, r.shares, r.usd, fee, true, None, t_ns);
         } else {
             self.counters.no_fills += 1;
             self.record(t_ns, "eg_no_fill", body);
@@ -1197,13 +1274,20 @@ impl Engine {
             .collect()
     }
 
-    /// Polymarket resolved a window (`"yes"` = Up).
-    pub fn on_resolved(&mut self, asset: &str, open: i64, outcome: &str, t_ns: i64) -> Vec<Action> {
+    /// Polymarket resolved a window (`"yes"` = Up); `kalshi` is Kalshi's result
+    /// on the same window when it has one (the hedge study's Kalshi leg).
+    pub fn on_resolved(&mut self, asset: &str, open: i64, outcome: &str, kalshi: Option<&str>, t_ns: i64) -> Vec<Action> {
         let Some(i) = self.asset_index(asset) else { return Vec::new() };
-        let ws = self.wstate.entry((i, open)).or_default();
-        if ws.resolved {
+        if self.wstate.get(&(i, open)).is_some_and(|w| w.resolved) {
             return Vec::new();
         }
+        // A hedged window waits for Kalshi's own result, for at most KALSHI_WAIT_S after the close.
+        let hedged = self.p.positions.iter().any(|p| p.asset == asset && p.open == open && p.hedge.is_some_and(|h| h.got > 1e-9))
+            || self.p.shadows.iter().any(|p| p.asset == asset && p.open == open && p.hedge.is_some_and(|h| h.got > 1e-9));
+        if kalshi.is_none() && hedged && t_ns / NS < open + WINDOW_S + KALSHI_WAIT_S {
+            return Vec::new();
+        }
+        let ws = self.wstate.entry((i, open)).or_default();
         ws.resolved = true;
         let ours = ws.ours;
         match ours {
@@ -1211,31 +1295,36 @@ impl Engine {
             Some(_) => self.counters.disagree += 1,
             None => {}
         }
-        self.record(t_ns, "eg_resolution", json!({"asset": asset, "open": open, "poly": outcome, "ours": ours,
+        self.record(t_ns, "eg_resolution", json!({"asset": asset, "open": open, "poly": outcome, "ours": ours, "kalshi": kalshi,
                                                    "agree": ours.map(|o| o == outcome)}));
         let day = day_of(open + WINDOW_S);
         let mut settled = Vec::new();
         for p in self.p.positions.iter_mut().filter(|p| p.asset == asset && p.open == open && p.outcome.is_none()) {
             p.outcome = Some(outcome.to_owned());
             let payout = if p.won() == Some(true) { p.shares } else { 0.0 };
-            let pnl = payout - p.usd - p.fee;
-            p.pnl = Some(pnl);
+            let pnl_pm = payout - p.usd - p.fee;
+            p.pnl_pm = Some(pnl_pm);
+            p.pnl = Some(pnl_pm + kalshi_leg(p.hedge.as_ref(), p.up, outcome, kalshi));
             settled.push(p.clone());
         }
         self.kg_resolved(asset, open, outcome, t_ns);
+        self.study_resolved(asset, open, outcome, kalshi, t_ns);
         let (done, keep): (Vec<ShadowPos>, Vec<ShadowPos>) =
             std::mem::take(&mut self.p.shadows).into_iter().partition(|p| p.asset == asset && p.open == open);
         self.p.shadows = keep;
         for p in done {
             let won = (outcome == "yes") == p.up;
-            let pnl = if won { p.shares } else { 0.0 } - p.usd - p.fee;
+            let pnl_pm = if won { p.shares } else { 0.0 } - p.usd - p.fee;
+            let k_pnl = kalshi_leg(p.hedge.as_ref(), p.up, outcome, kalshi);
+            let pnl = pnl_pm + k_pnl;
             self.dirty = true;
             self.record(
                 t_ns,
                 "eg_shadow_settle",
                 json!({"rule": p.rule, "sid": p.sid, "asset": p.asset, "open": p.open, "side": if p.up { "up" } else { "down" },
-                       "outcome": outcome, "won": won, "shares": r4(p.shares), "usd": r4(p.usd), "fee": r6(p.fee),
-                       "pnl": r4(pnl), "per_share": r4(pnl / p.shares.max(1e-9)), "edge": r6(p.edge), "ask": p.ask,
+                       "outcome": outcome, "kalshi_outcome": kalshi, "won": won, "shares": r4(p.shares), "usd": r4(p.usd), "fee": r6(p.fee),
+                       "pnl": r4(pnl), "pnl_pm": r4(pnl_pm), "k_pnl": r4(k_pnl), "hedged_shares": r4(p.hedge.map_or(0.0, |h| h.got)),
+                       "per_share": r4(pnl / p.shares.max(1e-9)), "edge": r6(p.edge), "ask": p.ask,
                        "epoch": self.cfg.epoch}),
             );
         }
@@ -1249,8 +1338,12 @@ impl Engine {
                 t_ns,
                 "eg_settle",
                 json!({"id": p.id, "asset": p.asset, "open": p.open, "side": if p.up { "up" } else { "down" },
-                       "outcome": outcome, "won": p.won(), "shares": r4(p.shares), "usd": r4(p.usd),
-                       "fee": r6(p.fee), "pnl": r4(pnl), "per_share": r4(pnl / p.shares.max(1e-9)),
+                       "outcome": outcome, "kalshi_outcome": kalshi, "won": p.won(), "shares": r4(p.shares), "usd": r4(p.usd),
+                       "fee": r6(p.fee), "pnl": r4(pnl), "pnl_pm": p.pnl_pm.map(r4), "k_pnl": r4(pnl - p.pnl_pm.unwrap_or(pnl)),
+                       "hedged_shares": r4(p.hedge.map_or(0.0, |h| h.got)),
+                       "k_cost": r4(p.hedge.map_or(0.0, |h| h.usd + h.fee)),
+                       "kalshi_fallback": kalshi.is_none() && p.hedge.is_some_and(|h| h.got > 1e-9),
+                       "per_share": r4(pnl / p.shares.max(1e-9)),
                        "live": p.live, "epoch": p.epoch, "day_pnl": r4(self.p.realized.get(&day).copied().unwrap_or(0.0))}),
             );
             if p.live && p.won() == Some(true) {
@@ -1339,6 +1432,7 @@ impl Engine {
             self.dirty = true;
         }
         self.kg_prune(now_s);
+        self.study_prune(now_s);
         let n = self.p.shadows.len();
         self.p.shadows.retain(|p| p.open + WINDOW_S + RESOLVE_FOR_S + 600 >= now_s);
         if self.p.shadows.len() != n {
@@ -1375,7 +1469,8 @@ impl Engine {
             "books": self.books.values().filter(|b| b.snapshot_ns.is_some()).count(),
             "poly_silence_ms": if self.poly_last_frame_ns > 0 { Value::from((t_ns - self.poly_last_frame_ns) / 1_000_000) } else { Value::Null },
             "enforce_halt": self.cfg.enforce_halt,
-            "chainlink_age_ms": ages,
+            "price_age_ms": ages,
+            "price_src": self.cfg.assets.iter().zip(&self.price_src).map(|(a, s)| (a.clone(), Value::from(*s))).collect::<serde_json::Map<String, Value>>(),
             "epoch": self.cfg.epoch,
             "kalshi_filter": self.cfg.kalshi_filter,
             "kalshi_age_ms": if self.k_last_frame_ns > 0 { Value::from((t_ns - self.k_last_frame_ns) / 1_000_000) } else { Value::Null },
@@ -1401,7 +1496,7 @@ mod tests {
         let mut v = HashMap::new();
         for (k, val) in [("PK_EG_ASSETS", "BTC"), ("PK_EG_SIGMA_MIN_N", "30"), ("PK_EG_KALSHI_FILTER", "no"),
                          ("PK_EG_MAX_PX", "0.97"), ("PK_EG_MAX_EDGE", "0.9"), ("PK_EG_SD_MULT_EARLY", "1.0"),
-                         ("PK_EG_KG", "no")] {
+                         ("PK_EG_KG", "no"), ("PK_EG_HEDGE", "no")] {
             v.insert(k.to_string(), val.to_string());
         }
         for (k, val) in extra {
@@ -1504,6 +1599,69 @@ mod tests {
     }
 
     #[test]
+    fn the_study_sizes_every_rule_and_hedges_at_the_decision_and_at_the_fill() {
+        let mut e = engine();
+        let close = OPEN + WINDOW_S;
+        let now = close - 20;
+        feed(&mut e, now, close - 60);
+        e.on_poly(&book_frame("UP", 0.80, 0.82, 100.0), now * NS);
+        e.on_poly(&book_frame("DN", 0.17, 0.19, 100.0), now * NS);
+        // At the decision Kalshi's No costs 0.10 (Yes bid 0.90): an Up share locks ~6.7¢.
+        e.on_kalshi(&kalshi_frame(0.90, 0.92), now * NS);
+        e.tick((OPEN + 5) * NS);
+        e.tick(now * NS);
+        assert!(e.take_records().iter().any(|r| r["type"] == "eg_decision"));
+        // By the fill Kalshi has moved: No costs 0.16, which locks under 1¢.
+        e.on_kalshi(&kalshi_frame(0.84, 0.86), now * NS + 200_000_000);
+        e.tick(now * NS + 300_000_000);
+        let recs = e.take_records();
+        // The shadow rules fire on the same window: each has its own study fill.
+        assert!(recs.iter().filter(|r| r["type"] == "st_fill").count() > 1);
+        let st = recs.iter().find(|r| r["type"] == "st_fill" && r["strat"] == "endgame").expect("a study fill");
+        let flat = &st["rules"]["flat"];
+        assert_eq!(flat["shares"].as_f64().unwrap(), 10.0);
+        assert_eq!(flat["dec"]["got"].as_f64().unwrap(), 10.0);
+        assert!(flat["dec_lock"].as_f64().unwrap() > 0.05);
+        assert_eq!(flat["fill"]["got"].as_f64().unwrap(), 0.0);
+        assert!(flat["fill_lock"].is_null());
+        // Kelly rules: the $50 trade cap at ~0.827 all-in → ~60 shares, within the 100 offered.
+        let c = st["c"].as_f64().unwrap();
+        let kq = &st["rules"]["kelly_q"];
+        assert!((kq["shares"].as_f64().unwrap() - 50.0 / c).abs() < 1e-3, "{kq}");
+        assert!(kq["target"].as_f64().unwrap() > 200.0);
+        // $5 flat stake → ~6 shares.
+        assert!((st["rules"]["usd_flat"]["shares"].as_f64().unwrap() - 5.0 / c).abs() < 1e-3);
+        assert!(e.p.study.iter().any(|p| p.strat == "endgame"));
+        // The traded fill is untouched by the study.
+        assert_eq!(recs.iter().find(|r| r["type"] == "eg_fill").unwrap()["shares"].as_f64().unwrap(), 10.0);
+        // Both venues say Up: the Polymarket leg wins, the Kalshi leg loses its cost.
+        e.on_resolved("BTC", OPEN, "yes", Some("yes"), (close + 30) * NS);
+        let recs = e.take_records();
+        let s = recs.iter().find(|r| r["type"] == "st_settle" && r["strat"] == "endgame").expect("a study settle");
+        assert_eq!(s["kalshi_outcome"], "yes");
+        let flat = &s["rules"]["flat"];
+        let pnl = flat["pnl"].as_f64().unwrap();
+        let k_cost = flat["dec"]["k_cost"].as_f64().unwrap();
+        assert!((flat["dec"]["pnl"].as_f64().unwrap() - (pnl - k_cost)).abs() < 1e-3);
+        assert!(k_cost > 1.0 && k_cost < 1.1); // 10 × 0.10 + a cent of fee
+        assert!((flat["fill"]["pnl"].as_f64().unwrap() - pnl).abs() < 1e-9); // nothing hedged at the fill
+        assert!(e.p.study.is_empty());
+        assert_eq!(e.p.study_cal["endgame"].n, 1);
+    }
+
+    #[test]
+    fn the_study_can_be_turned_off() {
+        let mut e = Engine::new(cfg_with(&[("PK_EG_STUDY", "no")]), Persisted::default());
+        e.set_window(window(), OPEN * NS);
+        let now = setup(&mut e, (0.80, 0.82), (0.17, 0.19));
+        e.tick(now * NS);
+        e.tick(now * NS + 300_000_000);
+        let recs = e.take_records();
+        assert!(recs.iter().any(|r| r["type"] == "eg_fill"));
+        assert!(!recs.iter().any(|r| r["type"] == "st_fill"));
+    }
+
+    #[test]
     fn settles_on_polymarket_and_measures_agreement() {
         let mut e = engine();
         let close = OPEN + WINDOW_S;
@@ -1522,7 +1680,7 @@ mod tests {
         let c = recs.iter().find(|r| r["type"] == "eg_close").expect("close");
         assert_eq!(c["ours"], "yes");
         assert_eq!(e.to_resolve(close + 30).len(), 1);
-        let acts = e.on_resolved("BTC", OPEN, "yes", (close + 30) * NS);
+        let acts = e.on_resolved("BTC", OPEN, "yes", None, (close + 30) * NS);
         assert!(acts.is_empty()); // paper never redeems
         let recs = e.take_records();
         let s = recs.iter().find(|r| r["type"] == "eg_settle").unwrap();
@@ -1550,7 +1708,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_chainlink_blocks() {
+    fn a_stale_price_blocks() {
         let mut e = engine();
         let close = OPEN + WINDOW_S;
         let now = close - 20;
@@ -1588,10 +1746,10 @@ mod tests {
         e.p.positions.push(Position {
             id: 1, asset: "BTC".into(), open: OPEN, up: true, token: "UP".into(), condition_id: "0xC".into(),
             shares: 30.0, usd: 24.0, fee: 0.2, entry_ns: 0, live: false, outcome: None, pnl: None,
-            redeemed: false, redeem_tries: 0, epoch: "2".into(),
+            redeemed: false, redeem_tries: 0, epoch: "2".into(), hedge: None, pnl_pm: None,
         });
         let t = (close + 30) * NS;
-        e.on_resolved("BTC", OPEN, "no", t);
+        e.on_resolved("BTC", OPEN, "no", None, t);
         assert!(e.halted(t));
         e.ack(t);
         assert!(!e.halted(t));
@@ -1604,7 +1762,7 @@ mod tests {
         for (k, val) in [("PK_EG_ASSETS", "BTC"), ("PK_EG_SIGMA_MIN_N", "30"), ("PK_EG_MODE", "live"),
                          ("PK_EG_LIVE_CONFIRM", "yes"), ("POLY_PRIVATE_KEY", "0x1"), ("POLY_FUNDER", "0x2"),
                          ("POLY_RELAYER_API_KEY", "k"), ("PK_EG_KALSHI_FILTER", "no"), ("PK_EG_MAX_PX", "0.97"),
-                         ("PK_EG_MAX_EDGE", "0.9"), ("PK_EG_KG", "no")] {
+                         ("PK_EG_MAX_EDGE", "0.9"), ("PK_EG_KG", "no"), ("PK_EG_HEDGE", "no")] {
             v.insert(k.to_string(), val.to_string());
         }
         let mut e = Engine::new(Config::from_vars(v).unwrap(), Persisted::default());
@@ -1624,7 +1782,7 @@ mod tests {
         for t in now + 1..close + 5 {
             e.on_tick(0, t, 100.3, t * NS);
         }
-        let acts = e.on_resolved("BTC", OPEN, "yes", (close + 30) * NS);
+        let acts = e.on_resolved("BTC", OPEN, "yes", None, (close + 30) * NS);
         assert_eq!(acts, vec![Action::Redeem { condition_id: "0xC".into() }]);
         assert_eq!(e.redeem_due(), vec!["0xC".to_string()]);
         e.on_redeemed("0xC", Ok("0xtx".into()), (close + 40) * NS);
@@ -1657,7 +1815,7 @@ mod tests {
         e.tick(now * NS);
         let d = fired(&mut e).expect("fires in the band");
         assert_eq!(d["side"], "up");
-        assert_eq!(d["epoch"], "3");
+        assert_eq!(d["epoch"], "4");
         assert_eq!(d["trigger"], "tick");
     }
 
@@ -1725,28 +1883,164 @@ mod tests {
         assert_eq!(m20, 1.0);
     }
 
+    fn cb(px: f64) -> String {
+        format!(r#"{{"type":"ticker","product_id":"BTC-USD","best_bid":"{:.4}","best_ask":"{:.4}"}}"#, px - 0.01, px + 0.01)
+    }
+
+    fn bn(px: f64) -> String {
+        format!(r#"{{"s":"BTCUSDT","b":"{:.4}","a":"{:.4}"}}"#, px - 0.01, px + 0.01)
+    }
+
     #[test]
-    fn spot_is_recorded_and_moves_its_model_only() {
+    fn spot_is_the_price_coinbase_first_binance_scaled() {
         let mut e = epoch2(&[]);
-        let close = OPEN + WINDOW_S;
-        let now = close - 45;
-        feed(&mut e, now, close); // flat at 100 ± 1 bp: no lead
-        e.tick((OPEN + 5) * NS);
-        // Spot 5 bp up since the newest Chainlink second.
-        e.on_spot_frame("cb", r#"{"type":"ticker","product_id":"BTC-USD","best_bid":"99.99","best_ask":"100.01"}"#, now * NS + NS / 2);
-        e.on_spot_frame("cb", r#"{"type":"ticker","product_id":"BTC-USD","best_bid":"100.04","best_ask":"100.06"}"#, now * NS + 900_000_000);
-        e.on_spot_frame("bn", r#"{"s":"BTCUSDT","b":"100.0","a":"100.1"}"#, now * NS + 900_000_000);
-        let t = now * NS + 950_000_000;
-        let (p_spot, venue, mv) = e.model_spot(0, OPEN, t).unwrap();
-        let (f, ..) = e.model(0, OPEN, t).unwrap();
-        assert_eq!(venue, "cb");
-        assert!((mv - 5.0).abs() < 0.01, "{mv}");
-        assert!(p_spot > f.p_up + 0.05, "{p_spot} vs {}", f.p_up);
-        e.last_grid[0] = 0;
-        e.grid(0, OPEN, 45.0, t);
+        let t0 = (OPEN + 100) * NS;
+        // Both fresh: Coinbase sets the price; the basis learns 100 / 100.1.
+        assert_eq!(e.on_spot_frame("bn", &bn(100.1), t0), Some(0));
+        assert_eq!(e.series[0].last().unwrap(), (OPEN + 100, 100.1 * 1.0)); // Binance alone at first, unscaled
+        assert_eq!(e.on_spot_frame("cb", &cb(100.0), t0 + 1), Some(0));
+        assert_eq!(e.series[0].last().unwrap().1, 100.0);
+        assert_eq!(e.price_src[0], "cb");
+        e.on_spot_frame("bn", &bn(100.1), t0 + 2);
+        let basis = e.basis[0].unwrap();
+        assert!((basis - 100.0 / 100.1).abs() < 1e-9);
+        // Coinbase goes quiet for 4 s: Binance at 100.2 reads as 100.2 × basis.
+        let t1 = t0 + 4 * NS + 3;
+        e.on_spot_frame("bn", &bn(100.2), t1);
+        let (sec, px) = e.series[0].last().unwrap();
+        assert_eq!(sec, OPEN + 104);
+        assert!((px - 100.2 * basis).abs() < 1e-9);
+        assert_eq!(e.price_src[0], "bn");
+        // Unknown coins and bad frames set nothing.
+        assert_eq!(e.on_spot_frame("cb", r#"{"type":"ticker","product_id":"FOO-USD","best_bid":"1","best_ask":"1.1"}"#, t1), None);
+        assert_eq!(e.on_spot_frame("bn", r#"{"s":"BTCUSDT","b":"0","a":"1"}"#, t1), None);
+        // The grid line carries both venues and the source.
+        e.grid(0, OPEN, 45.0, t1);
         let g = e.take_records().into_iter().find(|r| r["type"] == "eg_sec").unwrap();
-        assert_eq!(g["spot"]["src"], "cb");
-        assert!(g["spot"]["bn"]["mid"].as_f64().is_some());
+        assert_eq!(g["spot"]["src"], "bn");
+        assert!(g["spot"]["cb"]["mid"].as_f64().is_some());
+    }
+
+    #[test]
+    fn a_quiet_coin_carries_its_quote_while_its_venue_is_alive() {
+        let mut e = epoch2(&[]);
+        let t0 = (OPEN + 100) * NS;
+        e.on_spot_frame("cb", &cb(100.0), t0);
+        // 10 quiet seconds for this coin; Coinbase keeps talking about another coin.
+        for k in 1..=10 {
+            let t = t0 + k * NS + 50_000_000;
+            e.on_spot_frame("cb", r#"{"type":"ticker","product_id":"FOO-USD","best_bid":"1","best_ask":"1.1"}"#, t);
+            e.venue_last_ns[0] = t; // FOO is no asset of ours, so mark the venue by hand
+            e.tick(t);
+        }
+        assert_eq!(e.series[0].sum_between(OPEN + 100, OPEN + 110), (11, 1100.0));
+        assert_eq!(e.series[0].last_arrival_ns, t0 + 10 * NS + 50_000_000);
+        // A frame later in a carried second overwrites it.
+        e.on_spot_frame("cb", &cb(101.0), t0 + 10 * NS + 500_000_000);
+        assert_eq!(e.series[0].last().unwrap(), (OPEN + 110, 101.0));
+        // The venue goes silent: nothing is carried, the price goes stale.
+        e.tick(t0 + 20 * NS);
+        assert_eq!(e.series[0].last().unwrap().0, OPEN + 110);
+        // Alive but the coin quiet for over 60 s: not carried either.
+        let late = t0 + 80 * NS;
+        e.venue_last_ns[0] = late;
+        e.tick(late);
+        assert_eq!(e.series[0].last().unwrap().0, OPEN + 110);
+    }
+
+    #[test]
+    fn spot_frames_drive_a_decision() {
+        let mut e = engine();
+        let close = OPEN + WINDOW_S;
+        let now = close - 20;
+        // 400 s of quiet Coinbase prints around 100, then a 0.3% lead for the last 40 s.
+        for t in OPEN - 400..=now {
+            let px = if t >= close - 60 { 100.3 } else if t % 2 == 0 { 100.01 } else { 99.99 };
+            e.on_spot_frame("cb", &cb(px), t * NS + 200_000_000);
+        }
+        e.on_poly(&book_frame("UP", 0.80, 0.82, 100.0), now * NS);
+        e.on_poly(&book_frame("DN", 0.17, 0.19, 100.0), now * NS);
+        e.tick((OPEN + 5) * NS);
+        e.evaluate_now(0, now * NS + 300_000_000, "spot");
+        let d = fired(&mut e).expect("a decision on spot prices");
+        assert_eq!((d["side"].as_str(), d["trigger"].as_str(), d["price_src"].as_str()), (Some("up"), Some("spot"), Some("cb")));
+    }
+
+    fn hedged_engine() -> Engine {
+        let mut e = Engine::new(
+            cfg_with(&[("PK_EG_HEDGE", "yes"), ("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k"), ("PK_EG_STUDY", "no")]),
+            Persisted::default(),
+        );
+        e.set_window(window(), OPEN * NS);
+        e
+    }
+
+    #[test]
+    fn the_paper_fill_is_hedged_on_kalshi_and_settles_on_both_venues() {
+        for (kalshi, k_wins) in [("yes", false), ("no", true)] {
+            let mut e = hedged_engine();
+            let now = setup(&mut e, (0.80, 0.82), (0.17, 0.19));
+            e.on_kalshi(&kalshi_frame(0.90, 0.92), now * NS); // No at 0.10: each Up share locks ~6.7¢
+            e.tick(now * NS);
+            e.tick(now * NS + 300_000_000);
+            let recs = e.take_records();
+            let f = recs.iter().find(|r| r["type"] == "eg_fill").expect("a fill");
+            assert_eq!(f["hedge"]["got"].as_f64().unwrap(), 10.0, "{f}");
+            assert!(f["hedge"]["lock"].as_f64().unwrap() > 0.05);
+            let p = e.p.positions[0].clone();
+            let h = p.hedge.unwrap();
+            assert!((h.usd - 1.0).abs() < 1e-9 && (h.fee - 0.07).abs() < 1e-9); // 0.07 × 10 × 0.1 × 0.9 = 0.063 → 7¢
+            // Open cost counts both legs.
+            assert!((e.open_cost() - (p.usd + p.fee + h.usd + h.fee)).abs() < 1e-9);
+            // Polymarket says Up. Without Kalshi's result the window waits…
+            let close = OPEN + WINDOW_S;
+            assert!(e.on_resolved("BTC", OPEN, "yes", None, (close + 60) * NS).is_empty());
+            assert!(e.p.positions[0].outcome.is_none());
+            // …then settles both legs on each venue's own result.
+            e.on_resolved("BTC", OPEN, "yes", Some(kalshi), (close + 90) * NS);
+            let s = e.take_records().into_iter().find(|r| r["type"] == "eg_settle").expect("a settle");
+            let pm = 10.0 - p.usd - p.fee;
+            let k = if k_wins { 10.0 } else { 0.0 } - h.usd - h.fee;
+            assert!((s["pnl_pm"].as_f64().unwrap() - pm).abs() < 1e-3);
+            assert!((s["k_pnl"].as_f64().unwrap() - k).abs() < 1e-3);
+            assert!((s["pnl"].as_f64().unwrap() - (pm + k)).abs() < 1e-3);
+            assert_eq!(s["kalshi_fallback"], false);
+        }
+    }
+
+    #[test]
+    fn a_hedged_window_falls_back_to_polymarket_after_the_wait() {
+        let mut e = hedged_engine();
+        let now = setup(&mut e, (0.80, 0.82), (0.17, 0.19));
+        e.on_kalshi(&kalshi_frame(0.90, 0.92), now * NS);
+        e.tick(now * NS);
+        e.tick(now * NS + 300_000_000);
+        e.take_records();
+        let close = OPEN + WINDOW_S;
+        e.on_resolved("BTC", OPEN, "yes", None, (close + KALSHI_WAIT_S + 1) * NS);
+        let s = e.take_records().into_iter().find(|r| r["type"] == "eg_settle").expect("settles after the wait");
+        assert_eq!(s["kalshi_fallback"], true);
+        assert!(s["k_pnl"].as_f64().unwrap() < 0.0); // Up won on Polymarket: the No leg lost
+    }
+
+    #[test]
+    fn no_kalshi_book_or_no_lock_means_no_hedge() {
+        // No Kalshi book at the fill: filled, not hedged, settles at once.
+        let mut e = hedged_engine();
+        let now = setup(&mut e, (0.80, 0.82), (0.17, 0.19));
+        e.tick(now * NS);
+        e.tick(now * NS + 300_000_000);
+        let f = e.take_records().into_iter().find(|r| r["type"] == "eg_fill").unwrap();
+        assert_eq!(f["hedge"]["why"], "no_kalshi_book");
+        e.on_resolved("BTC", OPEN, "yes", None, (OPEN + WINDOW_S + 30) * NS);
+        assert!(e.p.positions[0].outcome.is_some());
+        // Kalshi's No at 0.20 locks nothing at ~0.827 all-in: nothing bought.
+        let mut e = hedged_engine();
+        let now = setup(&mut e, (0.80, 0.82), (0.17, 0.19));
+        e.on_kalshi(&kalshi_frame(0.80, 0.82), now * NS);
+        e.tick(now * NS);
+        e.tick(now * NS + 300_000_000);
+        assert_eq!(e.p.positions[0].hedge.unwrap().got, 0.0);
     }
 
     #[test]
@@ -1764,10 +2058,10 @@ mod tests {
         e.p.positions.push(Position {
             id: 1, asset: "BTC".into(), open: OPEN, up: true, token: "UP".into(), condition_id: "0xC".into(),
             shares: 30.0, usd: 24.0, fee: 0.2, entry_ns: 0, live: false, outcome: None, pnl: None,
-            redeemed: false, redeem_tries: 0, epoch: "3".into(),
+            redeemed: false, redeem_tries: 0, epoch: "3".into(), hedge: None, pnl_pm: None,
         });
         let t = (close + 30) * NS;
-        e.on_resolved("BTC", OPEN, "no", t);
+        e.on_resolved("BTC", OPEN, "no", None, t);
         assert!(!e.halted(t));
         let h = e.take_records().into_iter().find(|r| r["type"] == "eg_halt").unwrap();
         assert_eq!(h["record_only"], true);
@@ -1838,7 +2132,7 @@ mod tests {
         // Once per window.
         e.tick(now * NS + 400_000_000);
         assert!(!e.take_records().iter().any(|r| r["type"] == "eg_shadow_decision"));
-        e.on_resolved("BTC", OPEN, "yes", (close + 30) * NS);
+        e.on_resolved("BTC", OPEN, "yes", None, (close + 30) * NS);
         let recs = e.take_records();
         let settles: Vec<&Value> = recs.iter().filter(|r| r["type"] == "eg_shadow_settle").collect();
         assert_eq!(settles.len(), 2);
@@ -1914,7 +2208,7 @@ mod tests {
         e.evaluate_kg(0, fill_t + 11 * NS, "kalshi");
         assert!(kinds(&e.take_records(), "kg_decision").is_empty());
         // Down wins: the 2 s sale keeps its profit, holding loses the stake.
-        e.on_resolved("BTC", OPEN, "no", (OPEN + WINDOW_S + 30) * NS);
+        e.on_resolved("BTC", OPEN, "no", None, (OPEN + WINDOW_S + 30) * NS);
         let st = kinds(&e.take_records(), "kg_settle");
         let cost = 10.0 * 0.53 + 10.0 * 0.05 * 0.53 * 0.47;
         let want = 10.0 * 0.58 - 10.0 * 0.05 * 0.58 * 0.42 - cost;
