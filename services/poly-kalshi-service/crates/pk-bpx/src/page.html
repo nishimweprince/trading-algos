@@ -112,7 +112,7 @@ function pairs(id, items) {
 const SIGNED = /^\$?([+\-−])\$?(\d[\d,]*(?:\.\d+)?)/;
 function tone() {
   document.querySelectorAll("td, dd").forEach((e) => {
-    if (e.classList.contains("good") || e.classList.contains("bad")) return;
+    if (e.classList.contains("good") || e.classList.contains("bad") || e.classList.contains("plain")) return;
     e.classList.remove("pos", "neg");
     const m = SIGNED.exec(e.textContent.trim());
     if (m && parseFloat(m[2].replace(/,/g, "")) !== 0) e.classList.add(m[1] === "+" ? "pos" : "neg");
@@ -313,8 +313,8 @@ function render(s, series, recent) {
     { h: "Ask", v: (a) => price(a.book && a.book.ask && a.book.ask.px) },
     { h: "Spread", v: (a) => bp(a.book && a.book.spread_bps) },
     { h: "Premium", v: (a) => { const m = a.model || {}, b = a.book || {}; const mid = b.bid && b.ask ? (b.bid.px + b.ask.px) / 2 : null;
-        return num(mid) && num(m.fair) ? bps(1e4 * (mid / m.fair - 1)) : "—"; } },
-    { h: "Basis", v: (a) => bps(a.model && a.model.basis_ewma_bps) + (a.model && a.model.basis_warm === false ? " · warming" : "") },
+        return num(mid) && num(m.fair) ? bps(1e4 * (mid / m.fair - 1)) : "—"; }, cls: () => "plain" },
+    { h: "Basis", v: (a) => bps(a.model && a.model.basis_ewma_bps) + (a.model && a.model.basis_warm === false ? " · warming" : ""), cls: () => "plain" },
     { h: "σ 1 s", v: (a) => bp(a.model && a.model.sigma_1s_bps) },
     { h: "Half-spread", v: (a) => a.target && num(a.target.h_bps) && a.target.h_bps > 0 ? bp(a.target.h_bps) : "—" },
     { h: "Our bid / ask", v: (a) => { const t = a.target || {}; const b = (t.bids || [])[0], k = (t.asks || [])[0];
@@ -327,7 +327,9 @@ function render(s, series, recent) {
     { h: "Market", v: (a) => name(a.symbol) },
     { h: "State", v: (a) => (a.book || {}).state || "—", cls: (a) => ok((a.book || {}).state === "Synced") },
     { h: "Last update", v: (a) => ms((a.book || {}).age_ms) },
-    { h: "Depth ±10 bp (bid / ask)", v: (a) => { const d = (a.book || {}).depth_10bps || []; return `${dollars(d[0], 0)} / ${dollars(d[1], 0)}`; } },
+    { h: "Depth ±10 bp (bid / ask)", v: (a) => { const b = a.book || {}, d = b.depth_10bps || [];
+        const mid = b.bid && b.ask ? (b.bid.px + b.ask.px) / 2 : null;
+        return num(mid) ? `${dollars(d[0] * mid, 0)} / ${dollars(d[1] * mid, 0)}` : "—"; } },
     { h: "Gaps", v: (a) => int((a.book || {}).gaps) },
     { h: "Resyncs", v: (a) => int((a.book || {}).resyncs) },
     { h: "Crossed", v: (a) => ms((a.book || {}).crossed_ms), cls: (a) => (a.book || {}).crossed_ms ? "bad" : "" },
@@ -340,7 +342,7 @@ function render(s, series, recent) {
     (num(V.break_even_fee_bps_30s) ? ` Break-even fee at 30 s: ${bp(V.break_even_fee_bps_30s)}.` : "");
   $("tiers").replaceChildren(table([
     { h: "Tier", v: (r) => r[0] + (r[1].fee_bps === V.actual_fee_bps ? " · ours" : "") },
-    { h: "Fee", v: (r) => bp(r[1].fee_bps) },
+    { h: "Fee", v: (r) => bp(r[1].fee_bps), cls: () => "plain" },
     { h: "Net at quote", v: (r) => bps(r[1].net_bps_edge) },
     { h: "Net 5 s", v: (r) => bps(r[1].net_bps_5s) },
     { h: "Net 30 s", v: (r) => bps(r[1].net_bps_30s) },
