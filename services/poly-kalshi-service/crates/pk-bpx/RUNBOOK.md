@@ -19,9 +19,13 @@ All commands run on the VM as `backpack` from
 - Disk: the tape runs about 300 MB/hour for 3 symbols at full depth (about
   7 GB/day), so the 29 GB OS disk fills in about 3 days. Attach a data disk
   for `data/`, or set `PK_BPX_RAW_DEPTH=l1`, and prune old tape days.
-- Inbound: SSH only. The API listens on 127.0.0.1:8058. Reach the page
-  through a tunnel: `ssh -L 8058:127.0.0.1:8058 backpack@<vm>`, then open
-  http://127.0.0.1:8058/bpx.
+- Inbound: SSH only. The API listens on 127.0.0.1:8058, and a Cloudflare
+  Tunnel (`cloudflared`, token in `/etc/cloudflared/token`) publishes it at
+  https://bpx.nishimweprince.dev/. The page (`/`) and every `GET /v1/bpx/*`
+  read are public. Only the controls (`POST /v1/bpx/kill`, `/kill/ack`,
+  `/flatten`) need `X-API-Key: $PK_BPX_API_KEY`. Before going live, put
+  Cloudflare Access in front of the hostname or make the reads private
+  again (`src/api.rs`).
 
 ## 1. Install (once)
 
@@ -104,7 +108,7 @@ writes the ledger, and start reconciles with the venue.
 ## 6. S0 soak (M2, 72 h, shadow)
 
 With the units running in shadow, check:
-- `/bpx`: every market `Synced`. Gaps resolve within seconds (`book.gaps`
+- The page (`/`, Books table): every market `Synced`. Gaps resolve within seconds (`book.gaps`
   grows while `state` returns to Synced). The lead-lag panel fills in.
 - Tape: `ls data/tape-bpx/$(date -u +%Y%m%d)/` grows hourly. A replay must
   read it: `./target/release/pk-bpx --profile bpx replay --tape data/tape-bpx --from $(date -u +%Y%m%d)`.
