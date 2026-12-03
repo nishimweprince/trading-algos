@@ -76,6 +76,11 @@ Epoch 3 (about 1.5 h at Θ = 0.0695) is superseded.
 unhedged (max drawdown $110, worst trade −$39), +$337 hedged on Kalshi (DD $17.5),
 against +$152 / +$63 for flat 10. Calibrated Kelly matched it (β clamped at 1).
 
+**Epoch 9 deployed** on 2026-12-03 at 01:02Z (`PK_PU_EPOCH=9`, `PK_PU_SIZE=kelly_q`,
+`PK_PU_CAL_EPOCHS=4,…,9`, open cost $250, daily loss $100). Rollback:
+`/opt/pk-pmus/bin/pk-pmus.epoch8` + `/etc/pk-pmus.env.epoch8`; final epoch 8 page snapshot
+`/root/pmus-epoch8-final.json`.
+
 **Pre-registration (fixed before any epoch 9 data):**
 - **Rule (still paper):** entry gate, 150 ms paper fill and 10 s exit unchanged; the size is
   quarter Kelly (`PK_PU_SIZE=kelly_q`, caps $50 / $100), open-cost cap $250, the daily
