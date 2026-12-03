@@ -541,6 +541,9 @@ mod tests {
         assert_eq!(c.mode, VenueMode::Shadow);
         assert!(!c.has_keys() && !c.taker_live);
         assert_eq!(c.assets().len(), 3);
+        // The combined-stream endpoint; without `/stream` Binance answers 400.
+        assert!(c.binance_ws_url.ends_with("/stream"), "{}", c.binance_ws_url);
+        assert_eq!(c.bpx_ws_url, "wss://ws.backpack.exchange");
     }
 
     #[test]
