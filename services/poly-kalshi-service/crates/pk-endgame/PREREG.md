@@ -222,6 +222,18 @@ Every other rule value is epoch 4's.
 **Not allowed before the read:** changing the hold, the size rule, the caps,
 or any epoch 4 value; excluding coins or hours.
 
+### Epoch 5 amendment, 2026-12-03 ~14:00 UTC: `ask3` shadow (exploratory)
+
+Added after 42 decisions, once 23 misses (all the ask past the limit at
+arrival) were seen, so it is **exploratory, not pre-registered**. Every kg
+decision also places a paper-only shadow order of the same size at the ask
++ 3¢, capped to keep ≥ 2¢ of edge after the fee, with the same arrival,
+exits and settlement (`kg_shadow_*` records). It does not change the traded
+order, the open-cost cap or the 300-fill read above. Reported beside it: the
+shadow's fill rate, and its 2 s exit and hold P&L both on all its fills and
+on the fills from decisions the traded order missed. Adopting it would be
+a rule change and a new epoch with its own pre-registered read.
+
 ## The weekly re-fit
 
 `eg_refit.py` fits the sd multiplier per seconds-left band from the latest

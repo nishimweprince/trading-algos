@@ -24,8 +24,35 @@
 //! | `kg_ref_fill` | sim: the same order filled at the fixed paper latency |
 //! | `kg_exit` | a sale into the bids at one delay (`traded` = the rule's exit) |
 //! | `kg_settle` | Polymarket's outcome: the traded P&L, holding's, and each exit's |
+//! | `kg_shadow_fill`, `kg_shadow_no_fill`, `kg_shadow_exit`, `kg_shadow_settle` | the `ask3` shadow (below) |
+//!
+//! Shadow `ask3` (paper only, never in the open-cost cap or the PREREG read):
+//! every decision also places the same size at a limit of the ask + 3¢, capped
+//! so at least 2¢ of edge after the fee remains. It lands at the same arrival,
+//! is sold at the same delays and settles in the same window, so its fills and
+//! P&L compare directly with the traded order's on the same decisions.
 
 use super::*;
+
+/// The shadow variant: limit = ask + this, ...
+const SHADOW: &str = "ask3";
+const SHADOW_OFFSET: f64 = 0.03;
+/// ... capped so this much edge after the fee remains.
+const SHADOW_MIN_NET: f64 = 0.02;
+
+/// The journal type for `base` ("fill", "exit", ...) of the traded order or the shadow.
+fn kg_type(variant: &str, base: &str) -> &'static str {
+    match (variant.is_empty(), base) {
+        (true, "fill") => "kg_fill",
+        (true, "no_fill") => "kg_no_fill",
+        (true, "exit") => "kg_exit",
+        (true, _) => "kg_settle",
+        (false, "fill") => "kg_shadow_fill",
+        (false, "no_fill") => "kg_shadow_no_fill",
+        (false, "exit") => "kg_shadow_exit",
+        (false, _) => "kg_shadow_settle",
+    }
+}
 
 /// A filled Kalshi-lead position, until Polymarket resolves its window.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,6 +71,9 @@ pub struct KgPos {
     pub due: Vec<i64>,
     pub exits: Vec<KgExit>,
     pub epoch: String,
+    /// "" for the traded order, else the shadow's name.
+    #[serde(default)]
+    pub variant: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,6 +98,7 @@ pub(super) struct KgOrder {
     edge: f64,
     decision_ns: i64,
     fill_at_ns: i64,
+    variant: &'static str,
 }
 
 impl KgOrder {
@@ -119,9 +150,10 @@ fn walk_bids(book: &Book, shares: f64, rate: f64, exponent: f64) -> (f64, f64, f
 const LATE_MS: i64 = 5_000;
 
 impl Engine {
-    fn kg_open_cost(&self) -> f64 {
-        let held: f64 = self.p.kg.iter().filter(|p| !p.due.is_empty()).map(|p| p.usd + p.fee).sum();
-        held + self.kg_pending.iter().map(|o| o.limit * o.shares).sum::<f64>()
+    pub(super) fn kg_open_cost(&self) -> f64 {
+        let held: f64 =
+            self.p.kg.iter().filter(|p| p.variant.is_empty() && !p.due.is_empty()).map(|p| p.usd + p.fee).sum();
+        held + self.kg_pending.iter().filter(|o| o.variant.is_empty()).map(|o| o.limit * o.shares).sum::<f64>()
     }
 
     /// Evaluates the Kalshi-lead rule on asset `i`'s live window.
@@ -190,6 +222,7 @@ impl Engine {
         let tick = tick_for(ask);
         let cap = fair - fee - kg.min_net_edge;
         let limit = floor_to((ask + self.cfg.limit_offset).min(cap), tick).max(ask);
+        let shadow_limit = floor_to((ask + SHADOW_OFFSET).min(fair - fee - SHADOW_MIN_NET), tick).max(ask);
         let max_open_cost = kg.max_open_cost_usd;
         let (shares, size_target) = self.kg_size(i, open, up, ask + fee, fair, t_ns);
         if shares < 5.0 - 1e-9 {
@@ -220,7 +253,8 @@ impl Engine {
                    "kalshi_age_ms": kq.age_ms, "ask": ask, "bid": bid, "fee": r6(fee), "edge": r6(edge),
                    "limit": r4(limit), "shares": shares, "book_age_ms": book_age_ms, "poly_silence_ms": poly_silence_ms,
                    "instant_shares": r4(instant.0), "instant_usd": r4(instant.1), "epoch": self.cfg.epoch, "mode": "paper",
-                   "size_rule": self.cfg.kg.size, "size_target": r4(size_target), "lat": self.lat_json()}),
+                   "size_rule": self.cfg.kg.size, "size_target": r4(size_target), "lat": self.lat_json(),
+                   "shadow": {"name": SHADOW, "limit": r4(shadow_limit)}}),
         );
         // The study sizes every rule itself; its flat rule stays the configured share count.
         self.study_open("kg", id, i, open, up, limit, fair, ask + fee, self.cfg.kg.shares, t_ns);
@@ -249,6 +283,20 @@ impl Engine {
             edge,
             decision_ns: t_ns,
             fill_at_ns: t_ns + fill_delay_ns,
+            variant: "",
+        });
+        self.kg_pending.push(KgOrder {
+            id,
+            asset: i,
+            open,
+            up,
+            token,
+            limit: shadow_limit,
+            shares,
+            edge,
+            decision_ns: t_ns,
+            fill_at_ns: t_ns + fill_delay_ns,
+            variant: SHADOW,
         });
     }
 
@@ -315,12 +363,13 @@ impl Engine {
         let body = json!({"id": o.id, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" },
                           "limit": r4(o.limit), "ask_now": ask_now, "held_ms": (t_ns - o.decision_ns) / 1_000_000,
                           "shares": r4(shares), "usd": r4(usd), "fee": r6(fee),
-                          "avg": if shares > 0.0 { r4(usd / shares) } else { Value::Null }, "epoch": self.cfg.epoch});
+                          "avg": if shares > 0.0 { r4(usd / shares) } else { Value::Null }, "epoch": self.cfg.epoch,
+                          "variant": o.variant});
         if shares <= 1e-9 {
-            self.record(t_ns, "kg_no_fill", body);
+            self.record(t_ns, kg_type(o.variant, "no_fill"), body);
             return;
         }
-        self.record(t_ns, "kg_fill", body);
+        self.record(t_ns, kg_type(o.variant, "fill"), body);
         let mut due: Vec<i64> = self.cfg.kg.probe_ms.iter().copied().chain([self.cfg.kg.exit_ms]).collect();
         due.sort_unstable();
         due.dedup();
@@ -338,6 +387,7 @@ impl Engine {
             due,
             exits: Vec::new(),
             epoch: self.cfg.epoch.clone(),
+            variant: o.variant.to_owned(),
         });
         self.dirty = true;
     }
@@ -363,7 +413,7 @@ impl Engine {
         let pnl_sold = proceeds - fee - entry_cost * sold / p.shares.max(1e-9);
         self.record(
             t_ns,
-            "kg_exit",
+            kg_type(&p.variant, "exit"),
             json!({"id": p.id, "asset": p.asset, "open": p.open, "side": if p.up { "up" } else { "down" },
                    "delay_ms": delay_ms, "traded": traded, "held_ms": (t_ns - p.entry_ns) / 1_000_000,
                    "missed": if late { Some("late") } else if !fresh { Some("stale_book") } else { None },
@@ -371,7 +421,7 @@ impl Engine {
                    "sold": r4(sold), "proceeds": r4(proceeds), "fee": r6(fee),
                    "avg": if sold > 1e-9 { r4(proceeds / sold) } else { Value::Null },
                    "pnl_sold": r4(pnl_sold), "per_share_sold": if sold > 1e-9 { r4(pnl_sold / sold) } else { Value::Null },
-                   "epoch": p.epoch}),
+                   "epoch": p.epoch, "variant": p.variant}),
         );
         let p = &mut self.p.kg[n];
         p.due.retain(|&d| d != delay_ms);
@@ -398,11 +448,12 @@ impl Engine {
             self.dirty = true;
             self.record(
                 t_ns,
-                "kg_settle",
+                kg_type(&p.variant, "settle"),
                 json!({"id": p.id, "asset": p.asset, "open": p.open, "side": if p.up { "up" } else { "down" },
                        "outcome": outcome, "won": won, "shares": r4(p.shares), "cost": r4(cost), "edge": r6(p.edge),
                        "pnl": r4(pnl), "per_share": r4(pnl / p.shares.max(1e-9)),
-                       "sold": traded.map(|x| r4(x.sold)), "hold_pnl": r4(hold), "exits": exits, "epoch": p.epoch}),
+                       "sold": traded.map(|x| r4(x.sold)), "hold_pnl": r4(hold), "exits": exits, "epoch": p.epoch,
+                       "variant": p.variant}),
             );
         }
     }

@@ -1611,7 +1611,7 @@ impl Engine {
             "counters": serde_json::to_value(&self.counters).unwrap_or(Value::Null),
             "day_pnl": r4(self.p.realized.get(&today).copied().unwrap_or(0.0)),
             "open_positions": self.p.positions.iter().filter(|p| p.outcome.is_none()).count(),
-            "kg_open": self.p.kg.len(),
+            "kg_open": self.p.kg.iter().filter(|p| p.variant.is_empty()).count(),
             "open_cost": r4(self.open_cost()),
             "halted": self.halted(t_ns), "killed": self.killed,
             "windows": self.windows.len(),
@@ -2411,6 +2411,43 @@ mod tests {
         let r = kinds(&recs, "kg_ref_fill");
         assert_eq!(r[0]["shares"].as_f64().unwrap(), 0.0);
         assert_eq!(r[0]["held_ms"], 250);
+    }
+
+    #[test]
+    fn ask3_shadow_fills_when_the_ask_moves_two_cents_and_stays_out_of_the_cap() {
+        let mut e = kg_sim_engine(&[]);
+        e.set_sim_latency(Some((3.0, 10)), Some((20.0, 10)));
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        let d = kinds(&e.take_records(), "kg_decision");
+        let (limit, shadow) = (d[0]["limit"].as_f64().unwrap(), d[0]["shadow"]["limit"].as_f64().unwrap());
+        assert!((limit - 0.54).abs() < 1e-9, "{limit}");
+        assert!((shadow - 0.56).abs() < 1e-9, "{shadow}");
+        // Only the traded order reserves open cost.
+        assert!((e.kg_open_cost() - 0.54 * 10.0).abs() < 1e-9);
+        // The ask moves 2c before arrival: the traded order misses, the shadow fills.
+        e.on_poly(&book_frame("UP", 0.54, 0.55, 100.0), t + 100 * 1_000_000);
+        e.fills_due(t + 223 * 1_000_000);
+        let recs = e.take_records();
+        assert_eq!(kinds(&recs, "kg_no_fill").len(), 1);
+        assert!(kinds(&recs, "kg_fill").is_empty());
+        let f = kinds(&recs, "kg_shadow_fill");
+        assert_eq!(f[0]["shares"].as_f64().unwrap(), 10.0);
+        assert_eq!(f[0]["variant"], "ask3");
+        assert_eq!(e.p.kg.len(), 1);
+        assert_eq!(e.kg_open_cost(), 0.0);
+        // Its exits and settlement are journaled as the shadow's.
+        e.fills_due(t + 223 * 1_000_000 + 11 * NS);
+        let recs = e.take_records();
+        assert!(!kinds(&recs, "kg_shadow_exit").is_empty());
+        assert!(kinds(&recs, "kg_exit").is_empty());
+        e.kg_resolved("BTC", OPEN, "yes", t + 20 * 60 * NS);
+        let st = kinds(&e.take_records(), "kg_shadow_settle");
+        assert_eq!(st.len(), 1);
+        assert!(e.p.kg.is_empty());
     }
 
     #[test]

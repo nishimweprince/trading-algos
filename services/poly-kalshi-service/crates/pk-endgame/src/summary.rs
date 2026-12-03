@@ -47,6 +47,10 @@ pub struct Summary {
     kg_fills: u64,
     kg_no_fills: u64,
     kg_settles: Vec<Value>,
+    /// The `ask3` shadow on the same decisions: fills, misses, settles.
+    kg_shadow_fills: u64,
+    kg_shadow_no_fills: u64,
+    kg_shadow_settles: Vec<Value>,
     windows: u64,
     first_ns: Option<i64>,
     /// The sizing and hedge study: strategy → its fills and settles.
@@ -301,6 +305,9 @@ impl Summary {
                 }
             }
             "kg_settle" if mine => self.kg_settles.push(r.clone()),
+            "kg_shadow_fill" if mine => self.kg_shadow_fills += 1,
+            "kg_shadow_no_fill" if mine => self.kg_shadow_no_fills += 1,
+            "kg_shadow_settle" if mine => self.kg_shadow_settles.push(r.clone()),
             "eg_shadow_decision" | "eg_shadow_fill" | "eg_shadow_no_fill" | "eg_shadow_settle" if mine => {
                 let rule = r.get("rule").and_then(Value::as_str).unwrap_or("?").to_owned();
                 let t = self.shadows.entry(rule).or_default();
@@ -359,6 +366,12 @@ impl Summary {
     /// probe delay as net ¢/share over the same settled fills, clustered by window.
     fn kg_table(&self, now_s: i64) -> Value {
         let key = |s: &Value| (s["asset"].as_str().unwrap_or_default().to_owned(), i(s, "open"));
+        let rows_in = |set: &[&Value], pnl: &dyn Fn(&Value) -> f64| -> Vec<Row> {
+            set.iter()
+                .map(|s| Row { key: key(s), shares: f(s, "shares"), pnl: pnl(s) })
+                .filter(|r| r.pnl.is_finite() && r.shares > 0.0)
+                .collect()
+        };
         let rows_by = |pnl: &dyn Fn(&Value) -> f64| -> Vec<Row> {
             self.kg_settles
                 .iter()
@@ -410,7 +423,24 @@ impl Summary {
         }
         let mut gates: Vec<(String, u64)> = gates.into_iter().collect();
         gates.sort_by_key(|g| std::cmp::Reverse(g.1));
+        // The ask3 shadow: all its settled fills, and those on decisions the traded order missed.
+        let traded_ids: std::collections::HashSet<i64> = self.kg_settles.iter().map(|s| i(s, "id")).collect();
+        let sh_all: Vec<&Value> = self.kg_shadow_settles.iter().collect();
+        let sh_extra: Vec<&Value> = sh_all.iter().copied().filter(|s| !traded_ids.contains(&i(s, "id"))).collect();
+        let sh_tried = self.kg_shadow_fills + self.kg_shadow_no_fills;
+        let mut sh_rows = Vec::new();
+        for (label, set) in [("all", &sh_all), ("extra", &sh_extra)] {
+            let mut v = clustered(&rows_in(set, &|s| f(s, "pnl")));
+            v["label"] = format!("{label}_traded").into();
+            sh_rows.push(v);
+            let mut v = clustered(&rows_in(set, &|s| f(s, "hold_pnl")));
+            v["label"] = format!("{label}_hold").into();
+            sh_rows.push(v);
+        }
         json!({
+            "shadow": {"name": "ask3", "fills": self.kg_shadow_fills,
+                       "fill_rate": if sh_tried > 0 { round(self.kg_shadow_fills as f64 / sh_tried as f64, 3) } else { Value::Null },
+                       "settled": sh_all.len(), "extra_settled": sh_extra.len(), "rows": sh_rows},
             "decisions": self.kg_decisions.len(),
             "decisions_today": self.kg_decisions.iter().filter(|d| i(d, "t_ns") / NS >= today).count(),
             "fills": self.kg_fills,
