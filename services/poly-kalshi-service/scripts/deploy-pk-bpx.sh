@@ -63,8 +63,10 @@ fi
 
 sudo install -m 0644 "$REPO/infra/systemd/pk-bpx.service" "$REPO/infra/systemd/pk-bpx-watchdog.service" \
   "$REPO/infra/systemd/pk-unit-alert-bpx@.service" /etc/systemd/system/
-if [ -d /etc/chrony/conf.d ]; then
+# Current Azure Ubuntu images already carry the PHC refclock; add ours only if missing.
+if [ -d /etc/chrony/conf.d ] && ! grep -rqs "refclock PHC /dev/ptp_hyperv" /etc/chrony/chrony.conf /etc/chrony/conf.d; then
   sudo install -m 0644 "$REPO/infra/chrony/azure-ptp.conf" /etc/chrony/conf.d/azure-ptp.conf
+  sudo systemctl restart chrony
 fi
 sudo systemctl daemon-reload
 sudo systemctl enable pk-bpx-watchdog.service pk-bpx.service >/dev/null
