@@ -64,18 +64,30 @@ class Position:
     def unhedged_risk(self) -> float:
         return self.unhedged_shares() * (1.0 - self.q)
 
+    def excess_shares(self) -> float:
+        """B: Polymarket shares of X bought beyond the SX fill (a plain long X position)."""
+        return 0.0 if self.strat != "B" else max(0.0, self.hedged - self.shares)
+
     def locked(self) -> float:
-        """B: profit locked on the hedged shares (q - price - PM fee per share)."""
+        """B: profit locked on the matched shares (q - price - PM fee per share). Shares
+        hedged beyond the fill carry their share of cost and fee into mark(), not here."""
         if self.strat != "B" or self.hedged <= 0:
             return 0.0
-        return self.hedged * self.q - self.hedge_cost - self.hedge_fee
+        h = min(self.hedged, self.shares)
+        frac = h / self.hedged
+        return h * self.q - (self.hedge_cost + self.hedge_fee) * frac
 
     def mark(self, mid_x: float | None) -> float:
-        """Marked P&L: locked part + unhedged shares at Polymarket's mid of X."""
+        """Marked P&L: locked part + unhedged shares (short X at q) and over-hedged shares
+        (long X at their cost) at Polymarket's mid of X."""
         if self.settled and self.settle_pnl is not None:
             return self.settle_pnl
         un = self.unhedged_shares() if self.strat == "B" else self.shares
         m = 0.0 if mid_x is None else un * (self.q - mid_x)
+        ex = self.excess_shares()
+        if ex > 0:
+            cost_ex = (self.hedge_cost + self.hedge_fee) * ex / self.hedged
+            m += (ex * mid_x if mid_x is not None else 0.0) - cost_ex
         return self.locked() + m
 
     def clv(self) -> float | None:

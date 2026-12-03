@@ -92,8 +92,9 @@ def args(argv: list[str] | None = None) -> argparse.Namespace:
     a.add_argument("--min-stake", type=float, help="floor per SX order in USDC (preset)")
     a.add_argument("--sx-bankroll", type=float, help="shadow: simulated SX USDC (preset)")
     a.add_argument("--pm-bankroll", type=float, help="shadow: simulated Polymarket USDC (preset)")
-    # 12-03: 1c -> 2c after 3 live fills all locked about -1.5c (PM in-play hedges delayed 2-7 s)
-    a.add_argument("--theta-b", type=float, default=0.02)
+    # 12-03: 1c -> 2c (3 live fills), then 1.5c by the owner after the review showed the
+    # hedges fill at the ask and 2c got 0 fills overnight
+    a.add_argument("--theta-b", type=float, default=0.015)
     a.add_argument("--theta-c", type=float, default=0.005)
     a.add_argument("--ahead-h", type=float, default=8.0)
     a.add_argument("--catalog-s", type=float, default=60.0)
@@ -322,6 +323,7 @@ async def run(a: argparse.Namespace) -> None:
         tasks += [
             asyncio.create_task(engine.heartbeat_loop(), name="heartbeat"),
             asyncio.create_task(engine.reconcile_fills_loop(), name="fills_poll"),
+            asyncio.create_task(engine.orphan_loop(), name="orphans"),
         ]
     if tape is not None:
         tasks.append(asyncio.create_task(tape.run(http), name="tape"))

@@ -217,10 +217,10 @@ function render(s) {
     ["SX in orders", dollars(B.sx_escrowed)],
     ["Polymarket pUSD", dollars(B.pm_usdc)],
   ]);
-  const pmOk = num(F.pm_age_s) && F.pm_age_s < 15;
+  const pmOk = num(F.pm_alive_s) && F.pm_alive_s < 25;
   $("feeds-note").textContent = `${F.catalog_rows ?? 0} SX outcomes mapped to Polymarket · catalog ${age(F.catalog_age_s)} old · event loop lag ${fx(F.loop_lag_ms, 1)} ms`;
   pairs("feeds", [
-    ["Polymarket", age(F.pm_age_s), ok(pmOk)],
+    ["Polymarket", (pmOk ? "Connected" : "Down") + (num(F.pm_age_s) ? ` · last book change ${age(F.pm_age_s)} ago` : ""), ok(pmOk)],
     ["Books", `${F.pm_books ?? 0} / ${F.pm_tokens ?? 0}`],
     ["Polymarket lag", num(F.pm_lag_p50) ? `${fx(F.pm_lag_p50, 0)} ms · p99 ${fx(F.pm_lag_p99, 0)}` : "—", num(F.pm_lag_p50) ? ok(F.pm_lag_p99 < 500) : ""],
     ["SX books", `${F.sx_events ?? 0} events`, F.sx_events ? ok(F.sx_connected) : ""],

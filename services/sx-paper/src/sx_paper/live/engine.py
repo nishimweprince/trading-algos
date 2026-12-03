@@ -38,7 +38,7 @@ from .sx_trade import NewOrder
 
 @dataclass
 class Params:
-    theta_b: float = 0.02
+    theta_b: float = 0.015
     theta_c: float = 0.005
     sx_maker_fee: float = 0.0
     spread_max_c: float = 0.02
@@ -134,6 +134,8 @@ class Engine:
         # posts sent but not yet answered (client id -> Order-like hold). They count toward
         # every cap and cash reserve, so parallel posts can't all see the same free room.
         self.pending: dict[str, Order] = {}
+        # SX orders we don't track (id -> first time seen): cancelled on a second sighting
+        self.orphan_seen: dict[str, float] = {}
         self.cooldown: dict[tuple, float] = {}  # slot -> no post before this time
         self.positions: dict[str, Position] = {p.id: p for p in ledger.positions() if not p.settled}
         self.settled_today: list[Position] = []
@@ -169,6 +171,7 @@ class Engine:
             "fills": 0,
             "filled_usd": 0.0,
             "hedges": 0,
+            "orphans": 0,
             "blocked": {},
         }
         self.balances: dict = {}
@@ -475,6 +478,11 @@ class Engine:
             if not pr.order_id:
                 self.cooldown[slot] = time.time() + 10.0  # e.g. BETTING_PAUSED after a goal
                 self.log("post_fail", f"{strat} {r['label']} q={q:.4f} ${stake}: {pr.error}")
+                if "DUPLICATE" in str(pr.error):
+                    # SX already holds an identical order that we don't track (12-03 00:36:
+                    # one was filled stale 5 min later): find and cancel it now
+                    self.log("orphan_suspect", f"{strat} {r['label']}: sweeping {key[0][:12]}")
+                    await self.sweep_orphans(mh=r["marketHash"])
                 return
             o = Order(
                 pr.order_id,
@@ -675,6 +683,11 @@ class Engine:
                 p.hedged += f.shares
                 p.hedge_cost += f.shares * f.avg_price
                 p.hedge_fee += hedge_fee(f.shares, f.avg_price)
+                if f.status == "delayed" and f.order_id and hasattr(self.pm, "trade_cost"):
+                    # the delayed path only knows an upper bound: book the real trades
+                    asyncio.create_task(
+                        self._true_cost(p, f.order_id, f.shares, f.shares * f.avg_price)
+                    )
             self.ledger.hedge(
                 p.id, p.token_x, need, f.shares, f.avg_price, limit, f.status, f.error, f.ms
             )
@@ -692,6 +705,73 @@ class Engine:
                 f"{p.label} {p.hedged:.2f}/{p.shares:.2f} @ {avg:.4f} lock {p.locked():+.3f}",
             )
         self.ledger.fill(p)
+
+    async def _true_cost(self, p: Position, order_id: str, got: float, booked: float) -> None:
+        """Replace a delayed hedge's booked cost with its Polymarket trades (retries ~30 s)."""
+        for delay in (2, 5, 10, 15):
+            await asyncio.sleep(delay)
+            try:
+                tc = await self.pm.trade_cost(order_id, p.token_x)
+            except Exception as ex:
+                self.log("error", f"trade cost {order_id[:12]}: {type(ex).__name__}: {ex}")
+                continue
+            if tc is None or tc[1] < got - 1e-6:
+                continue
+            cost, _sz, fee = tc
+            book_fee = hedge_fee(got, booked / got) if got > 0 else 0.0
+            p.hedge_cost += cost - booked
+            p.hedge_fee += fee - book_fee
+            self.ledger.fill(p)
+            self.log("hedge_cost", f"{p.label}: {booked:.4f} -> {cost:.4f} (avg {cost / got:.4f})")
+            return
+
+    async def sweep_orphans(self, mh: str | None = None) -> None:
+        """Live: cancel SX orders this process doesn't track.
+
+        mh given (after a DUPLICATE): every unknown order on that market goes now, since no
+        post can be in flight for the slot that just failed. Otherwise an unknown order goes on
+        its second sighting >= 10 s apart, so a post still awaiting SX's answer is never hit."""
+        if self.mode != "live" or not hasattr(self.sx, "open_orders"):
+            return
+        try:
+            rows = await self.sx.open_orders()
+        except Exception as ex:
+            self.log("error", f"orphan sweep: {type(ex).__name__}: {ex}")
+            return
+        now = time.time()
+        live_ids = set()
+        kill = []
+        for o in rows:
+            oid = o.get("id")
+            if not oid:
+                continue
+            live_ids.add(oid)
+            if oid in self.orders:
+                continue
+            if mh is not None and o.get("marketHash") == mh:
+                kill.append(oid)
+                continue
+            first = self.orphan_seen.setdefault(oid, now)
+            if now - first >= 10.0:
+                kill.append(oid)
+        self.orphan_seen = {k: v for k, v in self.orphan_seen.items() if k in live_ids}
+        if not kill:
+            return
+        try:
+            d = await self.sx.cancel(kill)
+        except Exception as ex:
+            self.log("error", f"orphan cancel: {type(ex).__name__}: {ex}")
+            return
+        done = {x.get("orderId") for x in d.get("cancelled", [])}
+        for oid in done:
+            self.orphan_seen.pop(oid, None)
+        self.counts["orphans"] += len(done)
+        self.log("orphan", f"cancelled {len(done)}/{len(kill)} untracked SX orders")
+
+    async def orphan_loop(self) -> None:
+        while True:
+            await asyncio.sleep(15)
+            await self.sweep_orphans()
 
     async def rehedge_loop(self) -> None:
         """Slow retries for B shares left unhedged (small residuals, thin books)."""
@@ -726,8 +806,10 @@ class Engine:
     def check_health(self, now: float) -> tuple[bool, str]:
         if self.loop_lag_ms > self.p.max_loop_lag_ms:
             return False, f"loop lag {self.loop_lag_ms:.0f} ms"
-        if self.pm_books.tokens and now - self.pm_books.last_msg > 10:
-            return False, "polymarket feed silent"
+        if self.pm_books.tokens:
+            alive = self.pm_books.alive_age(now)
+            if alive is None or alive > 25:
+                return False, "polymarket feed down"
         if self.sx_books.enabled and not self.sx_books.connected:
             return False, "sx books disconnected"
         if self.mode == "live":
@@ -947,6 +1029,7 @@ class Engine:
                 "pm_tokens": len(self.pm_books.tokens),
                 "pm_books": len(self.pm_books.books),
                 "pm_age_s": now - self.pm_books.last_msg if self.pm_books.last_msg else None,
+                "pm_alive_s": self.pm_books.alive_age(now),
                 "pm_lag_p50": pct(self.pm_books.lag_ms, 0.5),
                 "pm_lag_p99": pct(self.pm_books.lag_ms, 0.99),
                 "sx_connected": self.sx_books.connected,

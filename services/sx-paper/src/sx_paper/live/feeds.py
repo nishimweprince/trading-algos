@@ -222,7 +222,8 @@ class PmBooks:
         self.tasks: list[asyncio.Task] = []
         self.on_change = on_change
         self.connected: set[int] = set()
-        self.last_msg = 0.0
+        self.last_msg = 0.0  # last book message (any token)
+        self.shard_seen: dict[int, float] = {}  # shard -> last frame of any kind (PONG too)
         self.lag_ms: list[float] = []
         self.reconnects = 0
 
@@ -236,7 +237,23 @@ class PmBooks:
             idx = len(self.shards) - 1
             self.tasks.append(asyncio.create_task(self._ws(idx)))
 
-    def on_msg(self, raw: str, t: float) -> None:
+    def alive_age(self, now: float) -> float | None:
+        """Age of the stalest shard's last frame; None if a shard is down or never heard.
+
+        Book messages stop when nothing trades (overnight), but each shard's PONG answers our
+        10 s PING, so this only goes stale when a connection really is dead."""
+        if not self.shards:
+            return 0.0
+        ages = []
+        for i in range(len(self.shards)):
+            if i not in self.connected or i not in self.shard_seen:
+                return None
+            ages.append(now - self.shard_seen[i])
+        return max(ages)
+
+    def on_msg(self, raw: str, t: float, idx: int | None = None) -> None:
+        if idx is not None:
+            self.shard_seen[idx] = t
         if raw in ("PONG", ""):
             return
         try:
@@ -293,6 +310,7 @@ class PmBooks:
                 ) as ws:
                     await ws.send(json.dumps({"assets_ids": assets, "type": "market"}))
                     self.connected.add(idx)
+                    self.shard_seen[idx] = time.time()
 
                     async def pinger():
                         while True:
@@ -302,7 +320,9 @@ class PmBooks:
                     p = asyncio.create_task(pinger())
                     try:
                         async for raw in ws:
-                            self.on_msg(raw if isinstance(raw, str) else raw.decode(), time.time())
+                            self.on_msg(
+                                raw if isinstance(raw, str) else raw.decode(), time.time(), idx
+                            )
                     finally:
                         p.cancel()
             except Exception as e:

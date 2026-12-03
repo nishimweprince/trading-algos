@@ -30,6 +30,8 @@ from typing import Any, Protocol
 
 import httpx
 
+from ..units import pm_taker_fee
+
 GEOBLOCK_URL = "https://polymarket.com/api/geoblock"
 # The geoblock endpoint answers blocked=true for these too, but Polymarket's docs
 # (docs.polymarket.com/developers/CLOB/geoblock) list them as close-only on the frontend
@@ -258,9 +260,24 @@ class PmTrader:
         if r.status == "delayed" or got <= 0:
             self.stats["delayed"] += r.status == "delayed"
             got = await self._wait(oid)
-            cost = got * px  # avg unknown: the limit is an upper bound
+            # avg unknown here. A FAK BUY spends at most `amount`, and all of it when it
+            # matches in full (12-03: exact on all 3 live hedges); got x px over-states it
+            # whenever the book was below the limit. engine.hedge books the trades later.
+            cost = min(amount, got * px)
         avg = cost / got if got > 0 else None
         return HedgeFill(got, avg, oid, r.status, None, ms())
+
+    async def trade_cost(self, order_id: str, token: str) -> tuple[float, float, float] | None:
+        """(pUSD paid, shares, fee) from our trades as taker for `order_id`; None if none yet."""
+        cost = size = fee = 0.0
+        async for t in self.client.list_account_trades(token_id=token).iter_items():
+            if str(t.taker_order_id).lower() != order_id.lower():
+                continue
+            px, sz = float(t.price), float(t.size)
+            cost += px * sz
+            size += sz
+            fee += sz * pm_taker_fee(px)
+        return (cost, size, fee) if size > 0 else None
 
     async def _wait(self, oid: str, max_s: float = 4.0) -> float:
         t_end = time.time() + max_s

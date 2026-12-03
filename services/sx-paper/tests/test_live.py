@@ -852,3 +852,139 @@ def test_b_skips_games_without_sx_live_betting(tmp_path):
         assert not e.orders and sx.stats["posts"] == 0
 
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------- 12-03 review fixes
+class _OrphanSx:
+    """open_orders / cancel / post for the orphan sweep (live mode)."""
+
+    min_order = 5.0
+
+    def __init__(self, resting, post_error=None):
+        self.resting = list(resting)  # dicts with id, marketHash
+        self.cancelled: list = []
+        self.post_error = post_error
+
+    async def open_orders(self):
+        return list(self.resting)
+
+    async def cancel(self, ids, on_sent=None):
+        self.cancelled += ids
+        self.resting = [o for o in self.resting if o["id"] not in ids]
+        return {"cancelled": [{"orderId": i} for i in ids], "notCancelled": []}
+
+    async def post(self, orders, on_sent=None):
+        from sx_paper.live.sx_trade import PostResult
+
+        return [PostResult(n.client_id, None, self.post_error) for n in orders]
+
+
+def test_duplicate_cancels_untracked_order_on_that_market_only(tmp_path):
+    async def go():
+        e, _, _ = _engine(tmp_path, time.time() - 600, strategies="B")
+        e.mode = "live"
+        e.cash_room = lambda: (100.0, 100.0, "test")
+        other = "0x" + "bb" * 32
+        e.sx = _OrphanSx(
+            [{"id": "0xorphan", "marketHash": MH}, {"id": "0xelse", "marketHash": other}],
+            post_error="DUPLICATE",
+        )
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        assert e.sx.cancelled == ["0xorphan"] and e.counts["orphans"] == 1
+        assert "0xelse" in e.orphan_seen  # left for the periodic sweep's second sighting
+
+    asyncio.run(go())
+
+
+def test_periodic_sweep_needs_two_sightings_and_spares_tracked(tmp_path):
+    async def go():
+        e, sx, _ = _engine(tmp_path, time.time() - 600, strategies="B")
+        await e.reconcile((MH, True), time.time())
+        await _settle()
+        mine = next(iter(e.orders))
+        e.mode = "live"
+        e.sx = _OrphanSx([{"id": mine, "marketHash": MH}, {"id": "0xstray", "marketHash": MH}])
+        await e.sweep_orphans()
+        assert e.sx.cancelled == []  # first sighting
+        e.orphan_seen["0xstray"] -= 11  # seen 11 s ago
+        await e.sweep_orphans()
+        assert e.sx.cancelled == ["0xstray"] and mine in e.orders
+        e.mode = "shadow"
+        e.sx.resting.append({"id": "0xx", "marketHash": MH})
+        await e.sweep_orphans()  # shadow: never touches SX
+        assert e.sx.cancelled == ["0xstray"]
+
+    asyncio.run(go())
+
+
+def test_delayed_hedge_cost_is_amount_not_shares_x_limit_and_trades_correct_it():
+    from types import SimpleNamespace
+
+    from sx_paper.live.pm_trade import PmTrader
+
+    # 12-03 fill 1: 6.35 shares, limit 0.22 -> spend 1.39; SX said "delayed", 7.316 matched
+    fake = _FakePm(resp=_accepted(status="delayed", making="0", taking="0"))
+    fake.order = SimpleNamespace(size_matched="7.31579", status="MATCHED")
+    t = _pmt(fake)
+    f = asyncio.run(t.buy("tok", 6.349206, 0.2238))
+    assert f.status == "delayed" and f.shares == pytest.approx(7.31579)
+    assert f.shares * f.avg_price == pytest.approx(1.39)  # not 7.316 x 0.22 = 1.61
+
+    class _Pages:
+        def __init__(self, items):
+            self.items = items
+
+        async def iter_items(self):
+            for x in self.items:
+                yield x
+
+    tr = [
+        SimpleNamespace(taker_order_id="0xo1", price="0.19", size="7.31579"),
+        SimpleNamespace(taker_order_id="0xother", price="0.50", size="3"),
+    ]
+    fake.list_account_trades = lambda **kw: _Pages(tr)
+    cost, size, fee = asyncio.run(PmTrader.trade_cost(t, "0xo1", "tok"))
+    assert cost == pytest.approx(1.39, abs=1e-3) and size == pytest.approx(7.31579)
+    assert fee > 0
+
+
+def test_over_hedge_is_not_locked_profit():
+    from sx_paper.live.ledger import Position
+
+    p = Position(
+        id="f", order_id="o", strat="B", mh=MH, x_one=True, event="e", league="L",
+        label="Over", token_x=TOK, game_time=0.0, q=0.2125, shares=6.349, stake=5.0, ts=0.0,
+    )  # fmt: skip
+    p.hedged, p.hedge_cost, p.hedge_fee = 7.316, 1.39, 0.0
+    # locked on the 6.349 matched shares only: 6.349 x (0.2125 - 0.19)
+    assert p.locked() == pytest.approx(6.349 * (0.2125 - 1.39 / 7.316), abs=1e-6)
+    # the 0.967 extra shares are long X at 0.19: at mid 0.19 they mark flat
+    assert p.mark(1.39 / 7.316) == pytest.approx(p.locked(), abs=1e-6)
+    assert p.mark(0.0) < p.locked()
+
+
+def test_pm_liveness_uses_any_frame_not_book_changes():
+    b = PmBooks()
+    b.shards = [["a"], ["b"]]
+    now = 1000.0
+    assert b.alive_age(now) is None  # never connected
+    b.connected = {0, 1}
+    b.on_msg("PONG", now - 3, 0)
+    b.on_msg("PONG", now - 5, 1)
+    assert b.alive_age(now) == pytest.approx(5)  # quiet books, live sockets
+    assert b.last_msg == 0.0  # PONG is not a book change
+    b.connected.discard(1)
+    assert b.alive_age(now) is None
+
+
+def test_health_quiet_books_ok_dead_shard_not(tmp_path):
+    e, _, _ = _engine(tmp_path, time.time() - 600)
+    now = time.time()
+    e.pm_books.shards = [["x"]]
+    e.pm_books.connected = {0}
+    e.pm_books.last_msg = now - 3600  # no book change for an hour
+    e.pm_books.shard_seen = {0: now - 4}
+    assert e.check_health(now)[1] != "polymarket feed down"
+    e.pm_books.shard_seen = {0: now - 30}
+    assert e.check_health(now) == (False, "polymarket feed down")
