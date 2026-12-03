@@ -171,7 +171,7 @@ function render(s) {
   $("sub").replaceChildren(el("span", state[0], state[1]));
   $("sub").append(" · " + [
     mode === "Live" ? "Real orders" : "No orders sent (simulated fills)",
-    `preset ${s.preset}`, `strategies ${s.strategies}`, `B quotes q ≤ ${fx(s.b_max_q, 2)}`,
+    `preset ${s.preset}`, `strategies ${s.strategies}`, `B quotes q ≤ ${fx(s.b_max_q, 2)}`, num(s.theta_b) ? `θ ${fx(100 * s.theta_b, 1)}¢` : "",
     num(s.started) ? "up " + dur(s.now - s.started) : "", "Updated " + utc(s.now * 1000) + " UTC",
   ].filter(Boolean).join(" · "));
   $("bkill").disabled = !!s.killed;

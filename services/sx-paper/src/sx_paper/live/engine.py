@@ -38,7 +38,7 @@ from .sx_trade import NewOrder
 
 @dataclass
 class Params:
-    theta_b: float = 0.01
+    theta_b: float = 0.02
     theta_c: float = 0.005
     sx_maker_fee: float = 0.0
     spread_max_c: float = 0.02
@@ -931,6 +931,7 @@ class Engine:
             "caps": self.caps.__dict__,
             "preset": self.p.preset,
             "b_max_q": self.p.b_max_q,
+            "theta_b": self.p.theta_b,
             "cash": {
                 k: (None if isinstance(v, float) and math.isinf(v) else v)
                 for k, v in zip(("sx_room", "pm_room", "source"), self.cash_room(), strict=True)

@@ -306,7 +306,7 @@ def test_kill_cancels_and_persists(tmp_path):
 
 def test_sx_best_joins_book(tmp_path):
     async def go():
-        e, sx, _ = _engine(tmp_path, time.time() - 600)
+        e, sx, _ = _engine(tmp_path, time.time() - 600, theta_b=0.01)
         bk = SxBook(MH)
         # makers on outcome two at 0.47 -> takers of outcome one pay 0.53 (above our floor 0.5225)
         bk.apply(
