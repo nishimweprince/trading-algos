@@ -1,80 +1,419 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>pk-bpx</title>
+<meta name="color-scheme" content="light dark">
+<title>Backpack spot maker · Binance reference · Shadow</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500&amp;display=swap">
+<!-- Same design as the sx-live and probe pages (services/sx-paper/src/sx_paper/{probe,live}/ui.py). -->
 <style>
-  :root { --bg:#0f1115; --panel:#171a21; --ink:#e6e8ec; --muted:#8a93a3; --line:#262b36; --good:#3fb27f; --bad:#e5534b; --warn:#d4a72c; --accent:#5b9cf5; }
-  @media (prefers-color-scheme: light) { :root { --bg:#f6f7f9; --panel:#fff; --ink:#1b1f27; --muted:#5f6878; --line:#e3e6eb; } }
-  * { box-sizing: border-box; }
-  body { margin:0; font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
-  header { display:flex; gap:16px; align-items:baseline; padding:14px 20px; border-bottom:1px solid var(--line); }
-  header h1 { font-size:15px; margin:0; letter-spacing:.02em; }
-  .pill { padding:2px 8px; border-radius:999px; font-size:11px; border:1px solid var(--line); color:var(--muted); }
-  .pill.live { color:var(--bad); border-color:var(--bad); } .pill.shadow { color:var(--accent); border-color:var(--accent); }
-  .pill.halt { color:#fff; background:var(--bad); border-color:var(--bad); }
-  main { padding:16px 20px; display:grid; gap:14px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
-  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
-  section h2 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); font-weight:600; }
-  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
-  td, th { padding:3px 6px; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; }
-  td:first-child, th:first-child { text-align:left; color:var(--muted); }
-  .pos { color:var(--good); } .neg { color:var(--bad); } .muted { color:var(--muted); }
-  #keybox { padding:40px 20px; } input { background:var(--panel); color:var(--ink); border:1px solid var(--line); padding:6px 8px; border-radius:6px; width:320px; }
-  pre { margin:0; max-height:280px; overflow:auto; font-size:11px; color:var(--muted); }
-  .full { grid-column: 1 / -1; }
+:root { color-scheme:light dark; --bg:#fff; --surface:#f2f2f2; --text:#000; --muted:#595959; --pos:#1a7f4b; --neg:#c62828;
+  background:var(--bg); color:var(--text); font:13px/1.55 "DM Sans",system-ui,sans-serif; }
+@media (prefers-color-scheme:dark) {
+  :root { --bg:#000; --surface:#141414; --text:#fff; --muted:#aaa; --pos:#4cc38a; --neg:#ff6b6b; }
+}
+::selection { background:var(--text); color:var(--bg); }
+* { box-sizing:border-box; }
+body { max-width:1120px; margin:auto; padding:clamp(18px,5vw,52px) clamp(14px,4vw,38px); }
+h1,h2,h3,p,dl,dd { margin:0; }
+h1 { font-size:24px; line-height:1.2; font-weight:500; letter-spacing:-.045em; }
+h2 { font-size:14px; font-weight:500; letter-spacing:-.015em; }
+h3 { font-size:12px; font-weight:500; margin-top:18px; }
+.muted,dt { color:var(--muted); font-size:12px; }
+header p, section > p { margin-top:5px; }
+main { display:grid; gap:30px; margin-top:24px; }
+.summaries { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.summary { background:var(--surface); padding:14px 16px; border-radius:8px; }
+dl { display:flex; gap:12px 24px; flex-wrap:wrap; margin-top:14px; }
+dd { font-size:18px; font-weight:400; letter-spacing:-.035em; font-variant-numeric:tabular-nums; }
+table { width:100%; border-collapse:collapse; margin-top:10px; font-size:12px; font-variant-numeric:tabular-nums; }
+td,th { text-align:left; padding:7px 8px; overflow-wrap:anywhere; }
+td:first-child,th:first-child { padding-left:0; }
+td:last-child,th:last-child { text-align:right; padding-right:0; }
+th { color:var(--muted); font-size:11px; font-weight:400; }
+.chart { position:relative; margin-top:10px; }
+.chart svg { display:block; width:100%; height:200px; overflow:visible; }
+.chart text { fill:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; font-family:inherit; }
+.tip { position:absolute; pointer-events:none; background:var(--surface); padding:6px 10px; border-radius:8px;
+  font-size:12px; display:none; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.tip b { font-weight:400; }
+.legend { display:flex; gap:16px; flex-wrap:wrap; margin-top:8px; font-size:12px; color:var(--muted); }
+.legend i { display:inline-block; width:10px; height:2px; vertical-align:middle; margin-right:6px; }
+.err { margin-top:5px; font-size:12px; color:var(--neg); }
+.pos,.good { color:var(--pos); } .neg,.bad { color:var(--neg); }
+@media (min-width:761px) { td:not(.lead) { white-space:nowrap; } }
+@media (max-width:760px) {
+  table,tbody { display:block; }
+  thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  tr { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr)); gap:5px 12px; padding:10px 0; }
+  td,td:first-child,td:last-child { display:block; min-width:0; padding:0; text-align:left; }
+  td::before { content:attr(data-label); display:block; color:var(--muted); font-size:11px; }
+  td.lead { grid-column:1/-1; }
+  td.lead::before { display:none; }
+}
+@media (max-width:360px) { .summaries { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
-<header><h1>pk-bpx</h1><span id="mode" class="pill">…</span><span id="halt" class="pill" hidden></span><span id="upd" class="muted"></span></header>
-<div id="keybox" hidden>API key: <input id="key" type="password" autocomplete="off"> <button id="save">Save</button></div>
-<main id="main" hidden>
-  <section class="full"><h2>Markets</h2><table id="markets"></table></section>
-  <section><h2>Ledger</h2><table id="ledger"></table></section>
-  <section><h2>Fee-tier viability (maker fills)</h2><table id="viab"></table></section>
-  <section><h2>Risk and budget</h2><table id="risk"></table></section>
-  <section><h2>Taker (shadow measurement)</h2><table id="taker"></table></section>
-  <section class="full"><h2>Lead–lag (Binance → Backpack)</h2><table id="ll"></table></section>
-  <section class="full"><h2>Recent</h2><pre id="recent"></pre></section>
+<header>
+  <h1 id="title">Backpack spot maker · Binance reference · Shadow</h1>
+  <p class="muted" id="sub">Loading…</p>
+  <p class="err" id="err"></p>
+</header>
+<main>
+  <div class="summaries">
+    <section class="summary"><h2>Results</h2><p class="muted" id="results-note"></p><dl id="results"></dl></section>
+    <section class="summary"><h2>Risk</h2><p class="muted" id="risk-note"></p><dl id="risk"></dl></section>
+    <section class="summary"><h2>Maker · post-only around Binance fair</h2><p class="muted" id="maker-note"></p><dl id="maker"></dl></section>
+    <section class="summary"><h2>Taker · shadow measurement only</h2><p class="muted" id="taker-note"></p><dl id="taker"></dl></section>
+    <section class="summary"><h2>Feeds</h2><p class="muted" id="feeds-note"></p><dl id="feeds"></dl></section>
+    <section class="summary"><h2>Recorder</h2><p class="muted" id="rec-note"></p><dl id="rec"></dl></section>
+  </div>
+  <section><h2>Backpack mid against fair</h2><p class="muted" id="chart-note"></p><div class="chart" id="chart"></div><div class="legend" id="legend"></div></section>
+  <section><h2>Markets</h2><p class="muted">Fair is the Binance USDT microprice converted to USDC, times the basis EWMA. Premium is Backpack's mid against fair.</p><div id="markets"></div></section>
+  <section><h2>Books</h2><div id="books"></div></section>
+  <section><h2>Fee tiers</h2><p class="muted" id="tiers-note"></p><div id="tiers"></div></section>
+  <section><h2>Markouts</h2><p class="muted">Per fill, signed so that positive is good for us, before fees.</p><div id="markouts"></div></section>
+  <section><h2>Lead–lag</h2><p class="muted">Moves of at least k bp on Binance and how often Backpack followed, with the lag.</p><div id="leadlag"></div></section>
+  <section><h2>Open orders</h2><div id="orders"></div></section>
+  <section><h2>Log</h2><div id="log"></div></section>
 </main>
 <script>
+"use strict";
 const $ = (id) => document.getElementById(id);
-const fmt = (x, d = 2) => (x === null || x === undefined || Number.isNaN(x)) ? '–' : Number(x).toFixed(d);
-const cls = (x) => x > 0 ? 'pos' : (x < 0 ? 'neg' : '');
-function rows(t, data) { t.innerHTML = data.map(r => '<tr>' + r.map((c, i) => i === 0 ? `<td>${c}</td>` : `<td class="${typeof c === 'number' ? cls(c) : ''}">${typeof c === 'number' ? fmt(c) : (c ?? '–')}</td>`).join('') + '</tr>').join(''); }
-let key = localStorage.getItem('pk-bpx-key');
-async function get(path) { const r = await fetch(path, { headers: { 'X-API-Key': key } }); if (r.status === 401) { localStorage.removeItem('pk-bpx-key'); location.reload(); } return r.json(); }
-async function tick() {
-  try {
-    const s = await get('/v1/bpx/status');
-    const recent = await get('/v1/bpx/recent');
-    $('mode').textContent = s.mode; $('mode').className = 'pill ' + s.mode;
-    const halted = s.risk?.guard?.state?.halted;
-    $('halt').hidden = !halted; $('halt').textContent = halted ? 'HALTED: ' + s.risk.guard.state.halt_reason : ''; $('halt').className = 'pill halt';
-    $('upd').textContent = new Date(s.now_ms).toISOString().replace('T', ' ').slice(0, 19) + 'Z';
-    rows($('markets'), [['symbol', 'fair', 'basis bp', 'σ 1s bp', 'bpx bid', 'bpx ask', 'h bp', 'quote bid', 'quote ask', 'x', 'blocked']].concat(s.assets.map(a => [
-      a.symbol, a.model.fair, a.model.basis_ewma_bps, a.model.sigma_1s_bps, a.book.bid?.px, a.book.ask?.px, a.target?.h_bps,
-      a.target?.bids?.[0]?.[0] ?? a.target?.bid_why, a.target?.asks?.[0]?.[0] ?? a.target?.ask_why, a.x, a.blocked ?? 'quoting'])));
-    const l = s.ledger;
-    rows($('ledger'), [['P&L at fair', l.pnl_at_fair], ['P&L at Backpack mid', l.pnl_at_bpx_mid], ['day P&L', l.day_pnl], ['drawdown', l.drawdown], ['USDC', l.usdc]]
-      .concat(Object.entries(l.assets).map(([k, a]) => [k + ' q (base)', a.base - a.q0]))
-      .concat(Object.entries(l.assets).map(([k, a]) => [k + ' fees / volume', `${fmt(a.fees_usdc)} / ${fmt(a.volume_usdc, 0)}`])));
-    const v = s.viability;
-    rows($('viab'), [['fee tier', 'fee bp', 'net bp (edge)', 'net bp (5 s)', 'net bp (30 s)', 'net $ (30 s)']].concat(
-      Object.entries(v.tiers).map(([k, r]) => [k, r.fee_bps, r.net_bps_edge, r.net_bps_5s, r.net_bps_30s, r.net_usd_30s])).concat([['fills', v.fills]]));
-    rows($('risk'), [['budget headroom', s.budget.headroom], ['429s', s.budget.total_429], ['open orders', s.orders.live.length],
-      ['PostOnlyTaker expiries', s.orders.post_only_expiries], ['lost orders', s.orders.lost], ['rtt ms (' + s.latency.source + ')', s.latency.ms],
-      ['fees maker/taker', `${s.fees.maker_bps} / ${s.fees.taker_bps} (${s.fees.source})`]]);
-    const t = s.taker;
-    rows($('taker'), [['signals', t.signals], ['fired', t.fired], ['no fill at arrival', t.no_fill], ['scored', t.scored], ['net bp mean', t.net_bps_mean], ['95% CI low', t.ci95_low]]);
-    rows($('ll'), [['symbol', 'k bp', 'moves', 'Binance led', 'hit rate', 'lag p10', 'p50', 'p90']].concat(s.assets.flatMap(a => a.leadlag.map(k => [
-      a.symbol, k.k_bps, k.moves, k.binance_led_frac, k.hit_rate, k.lag_ms.p10, k.lag_ms.p50, k.lag_ms.p90]))));
-    $('recent').textContent = recent.slice(-60).reverse().map(r => JSON.stringify(r)).join('\n');
-  } catch (e) { $('upd').textContent = 'error: ' + e; }
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const num = (x) => typeof x === "number" && isFinite(x);
+const usd = (x) => num(x) ? (x > 0 ? "+" : x < 0 ? "-" : "+") + Math.abs(x).toFixed(2) + " USD" : "—";
+const dollars = (x, d = 2) => num(x) ? Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) + " USD" : "—";
+const bps = (x, d = 2) => num(x) ? (x > 0 ? "+" : x < 0 ? "-" : "+") + Math.abs(x).toFixed(d) + " bp" : "—";
+const bp = (x, d = 2) => num(x) ? x.toFixed(d) + " bp" : "—";
+const pct = (x, d = 0) => num(x) ? (100 * x).toFixed(d) + "%" : "—";
+const fx = (x, d) => num(x) ? x.toFixed(d) : "—";
+const ms = (x) => num(x) ? x.toFixed(x < 10 ? 1 : 0) + " ms" : "—";
+const int = (x) => num(x) ? Math.round(x).toLocaleString("en-US") : "—";
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const p2 = (n) => String(n).padStart(2, "0");
+const utc = (ms) => { const d = new Date(ms); return `${MON[d.getUTCMonth()]} ${d.getUTCDate()} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`; };
+const utcShort = (ms) => { const d = new Date(ms); return `${MON[d.getUTCMonth()]} ${d.getUTCDate()} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; };
+const age = (s) => num(s) ? (s < 90 ? s.toFixed(1) + " s" : s < 5400 ? (s / 60).toFixed(0) + " min" : (s / 3600).toFixed(1) + " h") : "—";
+const ok = (b) => b ? "good" : "bad";
+const price = (x) => { const v = typeof x === "string" ? parseFloat(x) : x; return num(v) ? (v >= 1000 ? v.toFixed(1) : v >= 10 ? v.toFixed(2) : v.toFixed(4)) : "—"; };
+const name = (sym) => String(sym || "").replace("_USDC", "");
+const COLORS = ["#3b82f6", "#e5a50a", "#a855f7", "#14b8a6"];
+
+function pairs(id, items) {
+  const dl = $(id);
+  dl.replaceChildren(...items.map(([k, v, cls]) => { const d = el("div"); d.append(el("dt", k), el("dd", v, cls || "")); return d; }));
 }
-if (!key) { $('keybox').hidden = false; $('save').onclick = () => { localStorage.setItem('pk-bpx-key', $('key').value); location.reload(); }; }
-else { $('main').hidden = false; tick(); setInterval(tick, 2000); }
+
+// Gains green, losses red: a td or dd whose text is a signed, non-zero number gets pos or neg,
+// unless it already carries a good/bad state.
+const SIGNED = /^\$?([+\-−])\$?(\d[\d,]*(?:\.\d+)?)/;
+function tone() {
+  document.querySelectorAll("td, dd").forEach((e) => {
+    if (e.classList.contains("good") || e.classList.contains("bad")) return;
+    e.classList.remove("pos", "neg");
+    const m = SIGNED.exec(e.textContent.trim());
+    if (m && parseFloat(m[2].replace(/,/g, "")) !== 0) e.classList.add(m[1] === "+" ? "pos" : "neg");
+  });
+}
+
+function table(cols, rows, empty) {
+  if (!rows.length) return el("p", empty || "Nothing yet.", "muted");
+  const t = el("table"), thead = el("thead"), hr = el("tr");
+  cols.forEach((c) => { const th = el("th", c.h); th.scope = "col"; hr.appendChild(th); });
+  thead.appendChild(hr); t.appendChild(thead);
+  const tb = el("tbody");
+  rows.forEach((r) => {
+    const tr = el("tr");
+    cols.forEach((c, i) => {
+      const td = el("td", c.v(r), [i === 0 ? "lead" : "", c.cls ? c.cls(r) || "" : ""].join(" ").trim());
+      td.dataset.label = c.h; tr.appendChild(td);
+    });
+    tb.appendChild(tr);
+  });
+  t.appendChild(tb);
+  return t;
+}
+
+// Premium of Backpack's mid over fair, in bp, one line per symbol (series rows: [ms, fair, mid, bid, ask, inv]).
+function chart(series) {
+  const box = $("chart");
+  box.replaceChildren();
+  const syms = Object.keys(series || {}).sort();
+  const lines = syms.map((s) => (series[s] || []).filter((r) => num(r[1]) && num(r[2]) && r[1] > 0).map((r) => [r[0], 1e4 * (r[2] / r[1] - 1)]));
+  const all = lines.flat();
+  $("legend").replaceChildren(...syms.map((s, i) => { const d = el("span", name(s)); const k = el("i"); k.style.background = COLORS[i % COLORS.length]; d.prepend(k); return d; }));
+  if (all.length < 2) {
+    $("chart-note").textContent = "Fair needs the basis to warm up (about 5 minutes after a start). Nothing to draw yet.";
+    return;
+  }
+  $("chart-note").textContent = "Positive: Backpack trades above fair. One point a second, last 3 h. Hover for values.";
+  const W = box.clientWidth || 900, H = 200, L = 48, R = 4, T = 8, B = 24;
+  const xs = all.map((p) => p[0]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  // Clip the scale at the 1st/99th percentile so one spike does not flatten the rest.
+  const ys = all.map((p) => p[1]).sort((a, b) => a - b);
+  let y0 = Math.min(0, ys[Math.floor(ys.length * 0.01)]), y1 = Math.max(0, ys[Math.ceil(ys.length * 0.99) - 1]);
+  if (y1 - y0 < 2) { y1 += 1; y0 -= 1; }
+  const pad = (y1 - y0) * 0.08; y0 -= pad; y1 += pad;
+  const X = (t) => L + (W - L - R) * ((t - x0) / (x1 - x0 || 1));
+  const Y = (v) => T + (H - T - B) * (1 - (Math.min(y1, Math.max(y0, v)) - y0) / (y1 - y0));
+  const NS = "http://www.w3.org/2000/svg";
+  const mk = (tag, a) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); return e; };
+  const svg = mk("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Backpack mid against fair, bp" });
+  const raw = (y1 - y0) / 4, p10 = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p10;
+  const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p10;
+  for (let v = Math.ceil(y0 / step) * step; v <= y1; v += step) {
+    const zero = Math.abs(v) < step / 1e6;
+    svg.appendChild(mk("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: zero ? "var(--muted)" : "var(--surface)", "stroke-width": 1 }));
+    const t = mk("text", { x: L - 8, y: Y(v) + 4, "text-anchor": "end" }); t.textContent = (zero ? 0 : +v.toFixed(2)) + ""; svg.appendChild(t);
+  }
+  const nt = W < 600 ? 1 : 4;
+  for (let k = 0; k <= nt; k++) {
+    const t = x0 + (x1 - x0) * k / nt;
+    const lab = mk("text", { x: X(t), y: H - 4, "text-anchor": k === 0 ? "start" : k === nt ? "end" : "middle" });
+    lab.textContent = utcShort(t); svg.appendChild(lab);
+  }
+  lines.forEach((pts, i) => {
+    if (pts.length < 2) return;
+    let d = "";
+    pts.forEach((q, k) => { d += (k ? "L" : "M") + X(q[0]).toFixed(1) + " " + Y(q[1]).toFixed(1); });
+    svg.appendChild(mk("path", { d, fill: "none", stroke: COLORS[i % COLORS.length], "stroke-width": 1.5, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  });
+  const hair = mk("line", { y1: T, y2: H - B, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" });
+  const hit = mk("rect", { x: L, y: 0, width: W - L - R, height: H - B, fill: "transparent" });
+  svg.append(hair, hit);
+  const tip = el("div", null, "tip");
+  box.append(svg, tip);
+  const near = (pts, t) => {
+    if (!pts.length) return null;
+    let lo = 0, hi = pts.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (pts[m][0] < t) lo = m; else hi = m; }
+    return Math.abs(pts[lo][0] - t) < Math.abs(pts[hi][0] - t) ? pts[lo] : pts[hi];
+  };
+  hit.addEventListener("pointermove", (e) => {
+    const r = svg.getBoundingClientRect(), sx = (e.clientX - r.left) * W / r.width;
+    const t = x0 + (sx - L) / (W - L - R) * (x1 - x0);
+    const px = X(t);
+    hair.setAttribute("x1", px); hair.setAttribute("x2", px); hair.setAttribute("visibility", "visible");
+    const parts = [el("span", utc(t) + " UTC")];
+    lines.forEach((pts, i) => { const p = near(pts, t); if (p) parts.push(el("span", ` · ${name(syms[i])} ${bps(p[1])}`)); });
+    tip.replaceChildren(...parts);
+    tip.style.display = "block";
+    tip.style.left = Math.min(r.width - tip.offsetWidth, Math.max(0, px * r.width / W + 12)) + "px";
+    tip.style.top = "0px";
+  });
+  hit.addEventListener("pointerleave", () => { hair.setAttribute("visibility", "hidden"); tip.style.display = "none"; });
+}
+
+function logText(r) {
+  const parts = [r.type, r.kind].filter(Boolean);
+  const rest = Object.entries(r).filter(([k]) => !["type", "kind", "ts", "symbol"].includes(k));
+  const v = rest.map(([k, x]) => (k === "value" ? "" : k + " ") + (typeof x === "object" ? JSON.stringify(x) : String(x))).join(" · ");
+  return parts.join(" · ") + (v ? ": " + v : "");
+}
+
+function render(s, series, recent) {
+  const P = s.process || {}, Fd = P.feeds || {}, Rec = P.recorder || {}, Rest = P.rest || {};
+  const Lg = s.ledger || {}, Rk = s.risk || {}, G = (Rk.guard || {}), Gs = G.state || {}, Gl = G.limits || {};
+  const V = s.viability || {}, T = s.taker || {}, O = s.orders || {}, Sh = s.shadow || {}, Fe = s.fees || {};
+  const live = s.mode === "live";
+  const mode = live ? "Live" : "Shadow";
+  $("title").textContent = `Backpack spot maker · Binance reference · ${mode}`;
+  document.title = $("title").textContent;
+  const assets = s.assets || [];
+  const quoting = assets.filter((a) => !a.blocked).length;
+  const state = Gs.halted ? ["Halted: " + (Gs.halt_reason || ""), "bad"]
+    : s.flatten ? ["Flattening", "bad"]
+    : quoting ? [`Quoting ${quoting} of ${assets.length}`, "good"]
+    : ["Not quoting: " + ([...new Set(assets.map((a) => a.blocked).filter(Boolean))].join(", ") || "—"), "bad"];
+  $("sub").replaceChildren(el("span", state[0], state[1]));
+  $("sub").append(" · " + [
+    live ? "Real orders" : "No orders sent (simulated fills)",
+    assets.map((a) => name(a.symbol)).join(", ") + " against USDC",
+    `fees ${fx(Fe.maker_bps, 1)} / ${fx(Fe.taker_bps, 1)} bp (${Fe.source || "—"})`,
+    `shadow round trip ${ms(Sh.rtt_ms)}`,
+    "Updated " + utc(s.now_ms) + " UTC",
+  ].join(" · "));
+
+  const vol = Object.values(Lg.assets || {}).reduce((a, x) => a + (x.volume_usdc || 0), 0);
+  const fees = Object.values(Lg.assets || {}).reduce((a, x) => a + (x.fees_usdc || 0), 0);
+  $("results-note").textContent = `Since the start of this run, on a simulated ${dollars(Lg.usdc, 0)} USDC plus base inventory. Equity at fair ${dollars(Lg.equity_at_fair)}.`;
+  pairs("results", [
+    ["P&L at fair", usd(Lg.pnl_at_fair)],
+    ["P&L at Backpack mid", usd(Lg.pnl_at_bpx_mid)],
+    ["Day P&L", usd(Lg.day_pnl)],
+    ["Drawdown", dollars(Lg.drawdown), Lg.drawdown > 0 ? "bad" : ""],
+    ["Volume", dollars(vol, 0)],
+    ["Fees", dollars(fees)],
+  ]);
+
+  const used = (u, cap, d = 0) => `${num(u) ? u.toFixed(d) : "—"} / ${num(cap) ? cap.toFixed(d) : "—"}`;
+  const hot = (u, cap) => cap > 0 && u / cap > 0.85 ? "bad" : "";
+  $("risk-note").textContent = `Halts at a day loss of ${dollars(Gl.daily_loss_usd, 0)} or a drawdown of ${dollars(Rk.max_dd_usd, 0)}; at most ${dollars(Gl.order_usd, 0)} per order. Used / cap.`;
+  const bud = s.budget || {};
+  pairs("risk", [
+    ["Open notional (USD)", used(Gs.open_usd, Gl.max_open_usd), hot(Gs.open_usd, Gl.max_open_usd)],
+    ["Open orders", used(Gs.open_orders, Gl.max_orders), hot(Gs.open_orders, Gl.max_orders)],
+    ["Request budget left", pct(bud.headroom), num(bud.headroom) ? ok(bud.headroom >= 0.2) : ""],
+    ["429s", int(bud.total_429), bud.total_429 ? "bad" : ""],
+    ["Lost orders", int(O.lost), O.lost ? "bad" : ""],
+    ["Rejections in a row", int(Gs.consecutive_rejections), Gs.consecutive_rejections ? "bad" : ""],
+  ]);
+
+  const placements = O.placements || 0, pot = O.post_only_expiries || 0;
+  $("maker-note").textContent = s.lanes && s.lanes.maker === false ? "Off in this config."
+    : `Queue-aware simulated fills, ${pct(Sh.cancel_ahead)} of cancels assumed ahead of us. Simulated orders are not in the real book, so this is optimistic.`;
+  pairs("maker", [
+    ["Fills", int(V.fills)],
+    ["Placements", int(placements)],
+    ["Markout 5 s", bps(V.markout_5s_bps)],
+    ["Markout 30 s", bps(V.markout_30s_bps)],
+    ["Net at our fee, 30 s", bps((V.actual || {}).net_bps_30s)],
+    ["PostOnlyTaker", placements ? pct(pot / placements, 2) : "—", placements ? ok(pot / placements < 0.02) : ""],
+  ]);
+  $("taker-note").textContent = "Hits stale Backpack quotes after a Binance move. Never sent; scored at 5 s after the taker fee, the 100 ms speed bump and the sweep.";
+  pairs("taker", [
+    ["Signals", int(T.signals)],
+    ["Fired", int(T.fired)],
+    ["No fill on arrival", int(T.no_fill)],
+    ["Scored", int(T.scored)],
+    ["Net mean", bps(T.net_bps_mean)],
+    ["95% CI low", bps(T.ci95_low)],
+  ]);
+
+  const feedAge = (f) => f && num(f.last_msg_ms) ? (s.now_ms - f.last_msg_ms) / 1000 : null;
+  const feed = (f) => f ? (f.connected ? "Connected" : "Down") + (num(feedAge(f)) ? ` · ${age(Math.max(0, feedAge(f)))} ago` : "") : "—";
+  const conv = s.conversion || {};
+  const rtt = Rest.warm_rtt_ms || {};
+  $("feeds-note").textContent = `USDC/USDT ${fx(conv.mid, 5)} · Backpack REST at ${Rest.host || "—"}, ${int(Rest.requests)} requests`;
+  pairs("feeds", [
+    ["Binance", feed(Fd.binance_spot), Fd.binance_spot ? ok(Fd.binance_spot.connected) : ""],
+    ["Backpack", feed(Fd.bpx_public), Fd.bpx_public ? ok(Fd.bpx_public.connected) : ""],
+    ["Private stream", live ? (s.live && s.live.private_ws ? "Up" : "Down") : "Not used", live ? ok(s.live && s.live.private_ws) : ""],
+    ["REST round trip", num(rtt.p50) ? `${ms(rtt.p50)} · p99 ${ms(rtt.p99)}` : "—"],
+    ["Book cross-checks", `${int((s.counters || {}).l1_agree)} agree`],
+  ]);
+  $("rec-note").textContent = Rec.enabled ? `Raw tape, ${Rec.compressor || ""}. Writing pauses below ${fx(Rec.min_free_gb, 1)} GB free.` : "Tape off.";
+  pairs("rec", [
+    ["Disk free", num(Rec.disk_free_gb) ? fx(Rec.disk_free_gb, 1) + " GB" : "—", Rec.disk_paused ? "bad" : ""],
+    ["Lines written", int(Rec.lines_written)],
+    ["Dropped", int(Rec.dropped), Rec.dropped ? "bad" : ""],
+    ["Errors", int(Rec.errors), Rec.errors ? "bad" : ""],
+  ]);
+
+  chart(series);
+
+  $("markets").replaceChildren(table([
+    { h: "Market", v: (a) => name(a.symbol) },
+    { h: "Fair", v: (a) => price(a.model && a.model.fair) },
+    { h: "Bid", v: (a) => price(a.book && a.book.bid && a.book.bid.px) },
+    { h: "Ask", v: (a) => price(a.book && a.book.ask && a.book.ask.px) },
+    { h: "Spread", v: (a) => bp(a.book && a.book.spread_bps) },
+    { h: "Premium", v: (a) => { const m = a.model || {}, b = a.book || {}; const mid = b.bid && b.ask ? (b.bid.px + b.ask.px) / 2 : null;
+        return num(mid) && num(m.fair) ? bps(1e4 * (mid / m.fair - 1)) : "—"; } },
+    { h: "Basis", v: (a) => bps(a.model && a.model.basis_ewma_bps) + (a.model && a.model.basis_warm === false ? " · warming" : "") },
+    { h: "σ 1 s", v: (a) => bp(a.model && a.model.sigma_1s_bps) },
+    { h: "Half-spread", v: (a) => a.target && num(a.target.h_bps) && a.target.h_bps > 0 ? bp(a.target.h_bps) : "—" },
+    { h: "Our bid / ask", v: (a) => { const t = a.target || {}; const b = (t.bids || [])[0], k = (t.asks || [])[0];
+        return `${b ? price(b[0]) : t.bid_why || "—"} / ${k ? price(k[0]) : t.ask_why || "—"}`; } },
+    { h: "Inventory", v: (a) => fx(a.q, 4) },
+    { h: "State", v: (a) => a.unwinding ? "Unwinding" : a.blocked || "Quoting", cls: (a) => a.blocked || a.unwinding ? "bad" : "good" },
+  ], assets, "No markets."));
+
+  $("books").replaceChildren(table([
+    { h: "Market", v: (a) => name(a.symbol) },
+    { h: "State", v: (a) => (a.book || {}).state || "—", cls: (a) => ok((a.book || {}).state === "Synced") },
+    { h: "Last update", v: (a) => ms((a.book || {}).age_ms) },
+    { h: "Depth ±10 bp (bid / ask)", v: (a) => { const d = (a.book || {}).depth_10bps || []; return `${dollars(d[0], 0)} / ${dollars(d[1], 0)}`; } },
+    { h: "Gaps", v: (a) => int((a.book || {}).gaps) },
+    { h: "Resyncs", v: (a) => int((a.book || {}).resyncs) },
+    { h: "Crossed", v: (a) => ms((a.book || {}).crossed_ms), cls: (a) => (a.book || {}).crossed_ms ? "bad" : "" },
+    { h: "Binance age", v: (a) => ms((a.model || {}).ref_age_ms) },
+    { h: "Guard pauses", v: (a) => int(((a.model || {}).guard || {}).pauses) },
+  ], assets, "No books."));
+
+  const tiers = Object.entries(V.tiers || {}).sort((a, b) => b[1].fee_bps - a[1].fee_bps);
+  $("tiers-note").textContent = `Maker fills priced at each Backpack fee tier. Our account pays ${fx(V.actual_fee_bps, 1)} bp.` +
+    (num(V.break_even_fee_bps_30s) ? ` Break-even fee at 30 s: ${bp(V.break_even_fee_bps_30s)}.` : "");
+  $("tiers").replaceChildren(table([
+    { h: "Tier", v: (r) => r[0] + (r[1].fee_bps === V.actual_fee_bps ? " · ours" : "") },
+    { h: "Fee", v: (r) => bp(r[1].fee_bps) },
+    { h: "Net at quote", v: (r) => bps(r[1].net_bps_edge) },
+    { h: "Net 5 s", v: (r) => bps(r[1].net_bps_5s) },
+    { h: "Net 30 s", v: (r) => bps(r[1].net_bps_30s) },
+    { h: "Net USD 30 s", v: (r) => usd(r[1].net_usd_30s) },
+  ], tiers, "No tiers."));
+
+  const M = s.markouts || {};
+  const mk = (M.vs_fair || []).map((r) => ["fair", r]).concat((M.vs_bpx_mid || []).map((r) => ["Backpack mid", r]));
+  $("markouts").replaceChildren(table([
+    { h: "Lane", v: (x) => x[1].lane },
+    { h: "Against", v: (x) => x[0] },
+    { h: "Horizon", v: (x) => x[1].horizon_s + " s" },
+    { h: "Fills", v: (x) => int(x[1].n) },
+    { h: "Mean", v: (x) => bps(x[1].mean_bps) },
+    { h: "Std. error", v: (x) => bp(x[1].se_bps) },
+  ], mk, `No scored fills yet${M.pending ? ` (${M.pending} pending)` : ""}.`));
+
+  $("leadlag").replaceChildren(table([
+    { h: "Market", v: (r) => name(r[0]) },
+    { h: "Move", v: (r) => "≥ " + fx(r[1].k_bps, 0) + " bp" },
+    { h: "Moves", v: (r) => int(r[1].moves) },
+    { h: "Binance first", v: (r) => pct(r[1].binance_led_frac, 1) },
+    { h: "Backpack followed", v: (r) => pct(r[1].hit_rate, 0) },
+    { h: "Lag p10", v: (r) => ms((r[1].lag_ms || {}).p10) },
+    { h: "p50", v: (r) => ms((r[1].lag_ms || {}).p50) },
+    { h: "p90", v: (r) => ms((r[1].lag_ms || {}).p90) },
+  ], assets.flatMap((a) => (a.leadlag || []).map((k) => [a.symbol, k])), "No moves yet."));
+
+  $("orders").replaceChildren(table([
+    { h: "Market", v: (o) => name(o.symbol) },
+    { h: "Lane", v: (o) => o.lane },
+    { h: "Side", v: (o) => o.side },
+    { h: "Price", v: (o) => price(o.px) },
+    { h: "Quantity", v: (o) => o.qty },
+    { h: "Filled", v: (o) => String(o.filled) },
+    { h: "State", v: (o) => o.state },
+  ], O.live || [], "No open orders."));
+
+  $("log").replaceChildren(table([
+    { h: "Message", v: (r) => logText(r) },
+    { h: "Market", v: (r) => r.symbol ? name(r.symbol) : "—" },
+    { h: "Time (UTC)", v: (r) => utc(r.ts) },
+  ], (recent || []).slice(-60).reverse(), "Nothing logged."));
+}
+
+const WINDOW_MS = 3 * 3600e3;
+let last = null, series = {}, since = Date.now() - WINDOW_MS;
+async function getJson(path) {
+  const r = await fetch(path, { cache: "no-store" });
+  if (!r.ok) throw new Error(path + ": HTTP " + r.status);
+  return r.json();
+}
+async function refresh() {
+  try {
+    const [s, recent, more] = await Promise.all([getJson("v1/bpx/status"), getJson("v1/bpx/recent"), getJson("v1/bpx/series?since=" + since)]);
+    for (const [k, rows] of Object.entries(more || {})) {
+      const cur = series[k] || (series[k] = []);
+      for (const r of rows) if (!cur.length || r[0] > cur[cur.length - 1][0]) cur.push(r);
+      const cut = s.now_ms - WINDOW_MS;
+      while (cur.length && cur[0][0] < cut) cur.shift();
+      if (cur.length) since = Math.max(since, cur[cur.length - 1][0]);
+    }
+    last = [s, recent];
+    $("err").textContent = "";
+    render(s, series, recent);
+    tone();
+  } catch (e) {
+    $("err").textContent = "Could not refresh: " + e.message;
+  }
+}
+refresh();
+setInterval(refresh, 2000);
+let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => last && chart(series), 150); });
 </script>
 </body>
 </html>

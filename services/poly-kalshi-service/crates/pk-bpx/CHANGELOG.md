@@ -5,7 +5,17 @@ one pass on `feat/pk-bpx` while the Azure VM was being set up, so each entry
 lists what that milestone delivers in this branch and what its acceptance
 still needs on the host.
 
-## Unreleased: M0–M6 code, M7 draft (2026-12-03)
+## Public status page (2026-12-03)
+- The page moves from `/bpx` to `/` and takes the design of the sx-live
+  page: summaries (results, risk, maker, taker, feeds, recorder), a chart of
+  Backpack's mid against fair, and tables for markets, books, fee tiers,
+  markouts, lead-lag, open orders and the log.
+- The page and the `GET /v1/bpx/*` reads no longer need `X-API-Key`, so
+  anyone with https://bpx.nishimweprince.dev/ can watch the shadow run. The
+  POST controls (kill, ack, flatten) still need it. A router test covers
+  both.
+
+## M0–M6 code, M7 draft (2026-12-03)
 
 ### M0: skeleton, config, netprobe
 - Crate `pk-bpx` in the pk workspace. It depends on pk-svc, pk-venue-core,

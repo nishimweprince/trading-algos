@@ -1,5 +1,9 @@
-//! The loopback API (`127.0.0.1:8058`, `X-API-Key` except `/health/*`).
-//! Reached through an SSH port-forward only.
+//! The API on `127.0.0.1:8058`, published through the Cloudflare Tunnel.
+//!
+//! The page (`/`), `/health/*` and every `GET /v1/bpx/*` read are public: the
+//! service runs shadow and the reads carry no secrets (the config fingerprint
+//! excludes them). The controls (`POST /v1/bpx/kill`, `/kill/ack`,
+//! `/flatten`) still need `X-API-Key`, so a visitor cannot halt the soak.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,12 +47,7 @@ pub fn control(sink: &Sink, msg: ControlMsg) -> bool {
 }
 
 pub fn router(state: Arc<ApiState>, api_key: String) -> Router {
-    let private = Router::new()
-        .route("/v1/bpx/status", get(status))
-        .route("/v1/bpx/series", get(series))
-        .route("/v1/bpx/recent", get(recent))
-        .route("/v1/bpx/leadlag", get(leadlag))
-        .route("/v1/bpx/markouts", get(markouts))
+    let controls = Router::new()
         .route("/v1/bpx/kill", post(kill))
         .route("/v1/bpx/kill/ack", post(ack))
         .route("/v1/bpx/flatten", post(flatten))
@@ -56,9 +55,13 @@ pub fn router(state: Arc<ApiState>, api_key: String) -> Router {
     Router::new()
         .route("/health/live", get(|| async { Json(json!({"live": true})) }))
         .route("/health/ready", get(ready))
-        // The page itself carries no data; it asks for the key and sends it on each call.
-        .route("/bpx", get(|| async { Html(PAGE) }))
-        .merge(private)
+        .route("/", get(|| async { Html(PAGE) }))
+        .route("/v1/bpx/status", get(status))
+        .route("/v1/bpx/series", get(series))
+        .route("/v1/bpx/recent", get(recent))
+        .route("/v1/bpx/leadlag", get(leadlag))
+        .route("/v1/bpx/markouts", get(markouts))
+        .merge(controls)
         .with_state(state)
 }
 
@@ -116,4 +119,46 @@ async fn ack(State(s): State<Arc<ApiState>>) -> Json<Value> {
 async fn flatten(State(s): State<Arc<ApiState>>) -> Json<Value> {
     let sent = control(&s.sink, ControlMsg::Flatten);
     Json(json!({"flatten": true, "queued": sent}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reads_are_public_and_controls_need_the_key() {
+        let dir = std::env::temp_dir().join(format!("pk-bpx-api-{}", std::process::id()));
+        let state = Arc::new(ApiState {
+            published: RwLock::new(Published { status: json!({"mode": "shadow"}), ..Default::default() }),
+            series: Arc::new(RwLock::new(Series::new(10))),
+            ready: AtomicBool::new(true),
+            sink: Arc::new(|_| true),
+            kill_file: dir.join("kill"),
+            extra: RwLock::new(json!({})),
+        });
+        let app = router(state, "k".repeat(32));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let c = reqwest::Client::new();
+
+        let page = c.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(page.status(), 200);
+        assert!(page.text().await.unwrap().contains("Backpack spot maker"));
+        assert_eq!(c.get(format!("{base}/bpx")).send().await.unwrap().status(), 404);
+        for p in ["status", "recent", "leadlag", "markouts", "series?since=0"] {
+            assert_eq!(c.get(format!("{base}/v1/bpx/{p}")).send().await.unwrap().status(), 200, "{p}");
+        }
+        for p in ["kill", "kill/ack", "flatten"] {
+            assert_eq!(c.post(format!("{base}/v1/bpx/{p}")).send().await.unwrap().status(), 401, "{p}");
+        }
+        let ok = c
+            .post(format!("{base}/v1/bpx/flatten"))
+            .header("X-API-Key", "k".repeat(32))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+        assert!(!dir.join("kill").exists());
+    }
 }
