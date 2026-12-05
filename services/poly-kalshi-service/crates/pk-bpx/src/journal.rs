@@ -51,11 +51,26 @@ pub struct HashSink {
     hasher: Sha256,
     pub records: u64,
     pub keep: Option<Vec<(String, Value)>>,
+    /// Streams records as JSONL (`type` added) instead of keeping them: a
+    /// replayed day is hundreds of MB and does not fit in memory as `Value`s.
+    out: Option<std::io::BufWriter<std::fs::File>>,
 }
 
 impl HashSink {
     pub fn keeping() -> Self {
         Self { keep: Some(Vec::new()), ..Default::default() }
+    }
+
+    pub fn writing(path: &std::path::Path) -> anyhow::Result<Self> {
+        let f = std::fs::File::create(path)?;
+        Ok(Self { out: Some(std::io::BufWriter::with_capacity(1 << 20, f)), ..Default::default() })
+    }
+
+    pub fn flush(&mut self) -> anyhow::Result<()> {
+        if let Some(o) = &mut self.out {
+            std::io::Write::flush(o)?;
+        }
+        Ok(())
     }
 
     pub fn hex(&self) -> String {
@@ -71,6 +86,12 @@ impl Sink for HashSink {
         self.hasher.update(v.to_string().as_bytes());
         self.hasher.update(b"\n");
         self.records += 1;
+        if let Some(o) = &mut self.out {
+            let mut w = v.clone();
+            w["type"] = kind.into();
+            serde_json::to_writer(&mut *o, &w)?;
+            std::io::Write::write_all(o, b"\n")?;
+        }
         if let Some(k) = &mut self.keep {
             k.push((kind.to_owned(), v));
         }

@@ -46,6 +46,16 @@ pub struct ReplayResult {
 
 /// Replay tape files through a fresh shadow engine.
 pub fn replay_files(cfg: &Config, files: Vec<PathBuf>, keep: bool) -> anyhow::Result<ReplayResult> {
+    replay_files_to(cfg, files, keep, None)
+}
+
+/// As `replay_files`, streaming the journal to `out` (JSONL) when given.
+pub fn replay_files_to(
+    cfg: &Config,
+    files: Vec<PathBuf>,
+    keep: bool,
+    out: Option<&Path>,
+) -> anyhow::Result<ReplayResult> {
     let mut cfg = cfg.clone();
     cfg.mode = VenueMode::Shadow;
     cfg.taker_live = false;
@@ -61,7 +71,11 @@ pub fn replay_files(cfg: &Config, files: Vec<PathBuf>, keep: bool) -> anyhow::Re
         risk_path: scratch.join("risk.json"),
         series: None,
     })?;
-    let mut sink = if keep { HashSink::keeping() } else { HashSink::default() };
+    let mut sink = match out {
+        Some(p) => HashSink::writing(p)?,
+        None if keep => HashSink::keeping(),
+        None => HashSink::default(),
+    };
     let (mut lines, mut events) = (0u64, 0u64);
     for line in pk_tape::reader::read_lines(files) {
         lines += 1;
@@ -77,6 +91,7 @@ pub fn replay_files(cfg: &Config, files: Vec<PathBuf>, keep: bool) -> anyhow::Re
             }
         }
     }
+    sink.flush()?;
     let _ = std::fs::remove_dir_all(&scratch);
     Ok(ReplayResult {
         hash: sink.hex(),
@@ -102,10 +117,7 @@ pub fn run(cfg: &Config, args: ReplayArgs) -> anyhow::Result<()> {
     }
     let files = pk_tape::reader::iter_files(&args.tape, args.from.as_deref(), args.to.as_deref());
     anyhow::ensure!(!files.is_empty(), "no tape files under {}", args.tape.display());
-    let r = replay_files(&cfg, files.clone(), args.journal_out.is_some())?;
-    if let Some(path) = &args.journal_out {
-        write_journal(path, &r.journal)?;
-    }
+    let r = replay_files_to(&cfg, files.clone(), false, args.journal_out.as_deref())?;
     let s = &r.status;
     println!(
         "{}",
@@ -121,6 +133,7 @@ pub fn run(cfg: &Config, args: ReplayArgs) -> anyhow::Result<()> {
             "taker": s["taker"],
             "shadow": s["shadow"],
             "counters": s["counters"],
+            "leadlag": s["assets"].as_array().map(|a| a.iter().map(|x| json!({"symbol": x["symbol"], "panel": x["leadlag"]})).collect::<Vec<_>>()),
             "books": s["assets"].as_array().map(|a| a.iter().map(|x| json!({"symbol": x["symbol"], "state": x["book"]["state"], "gaps": x["book"]["gaps"], "resyncs": x["book"]["resyncs"]})).collect::<Vec<_>>()),
         }))?
     );
