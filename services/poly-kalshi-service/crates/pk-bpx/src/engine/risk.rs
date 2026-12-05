@@ -66,8 +66,11 @@ impl BpxRisk {
         self.guard.state.active_markets = active_markets;
     }
 
-    /// Day P&L (marked) and drawdown; latches on either limit. Returns a halt reason if it latched.
+    /// Day P&L (marked) and drawdown; latches on either limit. Returns a halt
+    /// reason only on the tick that latches, not on every tick while halted
+    /// (that journaled, alerted and cancelled ~1/s for a whole day).
     pub fn set_pnl(&mut self, day_pnl: f64, drawdown: f64) -> Option<String> {
+        let was_halted = self.guard.state.halted;
         self.guard.state.realised_pnl = 0.0;
         self.guard.state.marked_pnl = day_pnl;
         if drawdown >= self.max_dd_usd {
@@ -78,6 +81,7 @@ impl BpxRisk {
         }
         if let Err(e) = self.guard.check_latches()
             && !e.is_empty()
+            && !was_halted
             && self.guard.state.halted
             && self.guard.state.halt_reason.as_deref() == Some("daily loss limit reached")
         {
@@ -152,6 +156,7 @@ mod tests {
         assert!(r.set_pnl(-50.0, 10.0).is_none());
         assert!(r.set_pnl(-100.0, 10.0).is_some());
         assert!(r.halted());
+        assert!(r.set_pnl(-101.0, 10.0).is_none(), "a latch is reported once, not on every tick");
         assert!(r.check_order(10.0, false).is_err());
         let reopened = BpxRisk::open(
             r.guard.limits,

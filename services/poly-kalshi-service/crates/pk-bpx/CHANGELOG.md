@@ -5,6 +5,17 @@ one pass on `feat/pk-bpx` while the Azure VM was being set up, so each entry
 lists what that milestone delivers in this branch and what its acceptance
 still needs on the host.
 
+## Lead–lag and latch fixes (2026-12-05)
+- Lead–lag: each k has its own Binance window, reset on every counted
+  move, and "Backpack first" now means Backpack's range crossed k before
+  Binance's did. Before, a Backpack-first move was recounted on every
+  Binance tick for up to 1 s, and Backpack following within the same second
+  counted as leading (12-03..05 panels: ~6M "moves" a day, Binance leading
+  ~1%). Those panels are void for G1.
+- Risk: `set_pnl` reports a daily-loss latch once. It used to report it on
+  every tick while halted, which journaled, alerted and cancelled about once
+  a second (78k `risk` records on 12-05).
+
 ## Streaming report (2026-12-05)
 - `report` folds the journal one record at a time. It used to parse 3 days
   (~470 MB of JSON) into memory, which exhausted the 3.8 GB VM and hung it.
