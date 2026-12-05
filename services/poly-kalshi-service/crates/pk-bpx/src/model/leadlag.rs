@@ -2,8 +2,14 @@
 //!
 //! For each Binance move of ≥ k bp within 1 s (k ∈ {2, 3, 5}): the time until
 //! Backpack's mid moves ≥ k/2 bp the same way (a hit), a miss after 5 s, or
-//! "Backpack first" when Backpack already moved ≥ k the same way in the
-//! second before.
+//! "Backpack first" when Backpack's own 1 s range crossed k the same way
+//! before Binance's did (within the second before).
+//!
+//! Each k has its own Binance window, reset whenever a move is counted, so
+//! one move is one count. (Before 2026-12-05 a "Backpack first" move did not
+//! reset the window and was recounted on every Binance tick for up to 1 s,
+//! and Backpack following within the same second also counted as first: the
+//! panel showed ~6M moves a day and Binance leading ~1% of them.)
 
 use std::collections::VecDeque;
 
@@ -24,8 +30,10 @@ struct Episode {
 #[derive(Clone, Debug)]
 struct PerK {
     open: Option<Episode>,
-    /// Last time Backpack moved ≥ k up / down within its 1 s window.
-    bpx_moved: [i64; 2],
+    /// This k's Binance window (log prices), restarted after each counted move.
+    ref_trail: VecDeque<(i64, f64)>,
+    /// When Backpack's 1 s range first crossed k up / down, while it stays crossed.
+    bpx_onset: [Option<i64>; 2],
     lags: Rolling,
     n: u64,
     hits: u64,
@@ -37,7 +45,8 @@ impl PerK {
     fn new() -> Self {
         Self {
             open: None,
-            bpx_moved: [i64::MIN / 2; 2],
+            ref_trail: VecDeque::new(),
+            bpx_onset: [None; 2],
             lags: Rolling::new(2_000),
             n: 0,
             hits: 0,
@@ -49,7 +58,6 @@ impl PerK {
 
 #[derive(Clone, Debug)]
 pub struct LeadLag {
-    ref_trail: VecDeque<(i64, f64)>,
     bpx_trail: VecDeque<(i64, f64)>,
     bpx_mid: Option<f64>,
     ks: Vec<PerK>,
@@ -57,12 +65,7 @@ pub struct LeadLag {
 
 impl Default for LeadLag {
     fn default() -> Self {
-        Self {
-            ref_trail: VecDeque::new(),
-            bpx_trail: VecDeque::new(),
-            bpx_mid: None,
-            ks: KS.iter().map(|_| PerK::new()).collect(),
-        }
+        Self { bpx_trail: VecDeque::new(), bpx_mid: None, ks: KS.iter().map(|_| PerK::new()).collect() }
     }
 }
 
@@ -78,10 +81,12 @@ fn push(trail: &mut VecDeque<(i64, f64)>, now: i64, ln: f64) -> (f64, f64) {
 
 impl LeadLag {
     pub fn on_ref(&mut self, f_raw: f64, now: i64) {
-        let (rise, fall) = push(&mut self.ref_trail, now, f_raw.ln());
-        let Some(mid0) = self.bpx_mid else { return };
+        let ln = f_raw.ln();
+        let mid0 = self.bpx_mid;
         for (i, k) in KS.iter().enumerate() {
             let pk = &mut self.ks[i];
+            let (rise, fall) = push(&mut pk.ref_trail, now, ln);
+            let Some(mid0) = mid0 else { continue };
             if pk.open.is_some() {
                 continue;
             }
@@ -93,15 +98,15 @@ impl LeadLag {
                 continue;
             };
             pk.n += 1;
+            // Restart this k's window so one move is one count, whoever led.
+            pk.ref_trail.clear();
+            pk.ref_trail.push_back((now, ln));
             let idx = if dir > 0.0 { 0 } else { 1 };
-            if now - pk.bpx_moved[idx] <= WINDOW_MS {
+            if pk.bpx_onset[idx].is_some_and(|t| now - t <= WINDOW_MS) {
                 pk.bpx_first += 1;
                 continue;
             }
             pk.open = Some(Episode { t0: now, dir, mid0 });
-            // Restart the trail so one move is one episode.
-            self.ref_trail.clear();
-            self.ref_trail.push_back((now, f_raw.ln()));
         }
     }
 
@@ -110,11 +115,12 @@ impl LeadLag {
         let (rise, fall) = push(&mut self.bpx_trail, now, mid.ln());
         for (i, k) in KS.iter().enumerate() {
             let pk = &mut self.ks[i];
-            if rise >= *k {
-                pk.bpx_moved[0] = now;
-            }
-            if fall >= *k {
-                pk.bpx_moved[1] = now;
+            for (idx, crossed) in [rise >= *k, fall >= *k].into_iter().enumerate() {
+                if !crossed {
+                    pk.bpx_onset[idx] = None;
+                } else if pk.bpx_onset[idx].is_none() {
+                    pk.bpx_onset[idx] = Some(now);
+                }
             }
             if let Some(e) = &pk.open {
                 let moved = (mid.ln() - e.mid0.ln()) * 1e4 * e.dir;
@@ -190,5 +196,39 @@ mod tests {
         ll.on_ref(99.95, 5_300);
         assert_eq!(ll.status()[2]["bpx_first"], 1);
         ll.on_tick(20_000);
+    }
+
+    #[test]
+    fn one_move_is_one_count_and_following_is_not_leading() {
+        // Binance jumps 6 bp, Backpack follows 80 ms later, then Binance
+        // keeps ticking at the new level for the rest of the second.
+        let mut ll = LeadLag::default();
+        ll.on_bpx_mid(100.0, 0);
+        ll.on_ref(100.0, 0);
+        ll.on_ref(100.06, 100);
+        ll.on_bpx_mid(100.06, 180);
+        for t in (200..1_000).step_by(20) {
+            ll.on_ref(100.06, t);
+        }
+        let s = ll.status();
+        for k in 0..3 {
+            assert_eq!(s[k]["moves"], 1, "k index {k}: {}", s[k]);
+            assert_eq!(s[k]["bpx_first"], 0, "following within the second is not leading");
+            assert_eq!(s[k]["hits"], 1);
+        }
+        assert_eq!(s[1]["binance_led_frac"], 1.0);
+
+        // Backpack crosses first, Binance follows 100 ms later: one bpx_first,
+        // and the trailing Binance ticks do not recount it.
+        ll.on_bpx_mid(100.06, 10_000);
+        ll.on_ref(100.06, 10_000);
+        ll.on_bpx_mid(100.12, 10_050);
+        ll.on_ref(100.12, 10_150);
+        for t in (10_200..11_000).step_by(20) {
+            ll.on_ref(100.12, t);
+        }
+        let s = ll.status();
+        assert_eq!(s[2]["moves"], 2);
+        assert_eq!(s[2]["bpx_first"], 1);
     }
 }
