@@ -149,8 +149,14 @@ send SIGTERM during an in-flight batch.
 M7 first: freeze PREREG.md in its own commit. Then run 7 days of shadow.
 
 ```bash
-./target/release/pk-bpx report --journal data/state-bpx/journal --days 7 --fee-bps <expected maker bps>
+sudo systemd-run --scope -p MemoryMax=768M -p CPUQuota=50% --uid=backpack \
+  nice ./target/release/pk-bpx report --journal data/state-bpx/journal --days 7 --fee-bps <expected maker bps> > report.json
 ```
+
+Always run analysis on the host inside a memory-capped scope. The VM has
+3.8 GB and no swap headroom: on 2026-12-05 an uncapped report (which then
+loaded every journal record into memory) hung the VM, the engine and the
+tunnel until a restart. The report now streams the journal.
 
 The output has per-day fills, markouts, net at the fee, PostOnlyTaker rate,
 429s, lost orders and halts; the fee-tier viability table; and the G2/G4
