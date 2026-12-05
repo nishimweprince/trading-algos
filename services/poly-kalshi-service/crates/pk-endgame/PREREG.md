@@ -264,6 +264,89 @@ fill rate vs epoch 5's simulated rate, and Chainlink/BRTI disagreements.
 Polymarket fill; P&L worse than −$25 cumulative; any order the caps should
 have refused.
 
+## Epoch 5 read (2026-12-05, once, at 544 settled Kalshi-lead fills)
+
+Data 2026-12-03 12:30Z → 2026-12-05 21:30Z, 1,319 decisions, 550 sim fills
+(42%; the fixed-250 ms reference filled 548), kelly_c, avg $14.2 a trade.
+
+1. **Primary: PASS.** The traded 2 s exit made **+$448.49, window-clustered
+   t 8.58, worst drawdown −$12.61** (+2.47¢/share). Every exit sold in full;
+   none was held to settlement.
+2. Beside it: 1 s +$48.50 (t 0.95); 5 s +$555.06 (t 8.25, DD −$14.44);
+   10 s +$538.56 (t 7.11); holding +$1,595 (t 3.46, DD −$253, per share
+   +21.3¢ / +7.0¢ / +1.8¢ by day); study kelly_c hedged at the fill +$591
+   (t 4.02, DD −$82). The bid against the entry price: +1.6¢ at 1 s,
+   +3.2¢ at 2 s, ≈ +3.9¢ at 5–10 s.
+3. The endgame rule and its four shadows: no study cell beyond chance
+   (1 of 54 at t ≥ 2). The `ask3` shadow on the traded order's misses:
+   +$12 at 5 s (t 0.36), nothing.
+
+Found after the fact (so **not** evidence, and the reason epoch 7 is a new read):
+BTC/ETH/SOL/XRP +$547.53 at 5 s (t 8.94, n 362); BNB/DOGE/HYPE +$7.53
+(t 0.33, n 182). The 5 s exit at a 1¢/share haircut: +$373 (t 5.72); at 2¢:
++$192 (t 3.00). Every UTC day and 4 h block was positive at 5 s.
+The paper exit sells at the bid the moment it is due: no sell latency, no
+wait for the bought shares to be credited, and our own orders never move
+the book.
+
+## Epoch 7: Kalshi lead LIVE, sold into the bids 5 s after the fill, unhedged (DRAFT, 2026-12-05; registered when the owner approves it, before going live)
+
+Epoch 6 (hedged on Kalshi, held to settlement) never traded: its Kalshi key
+was never registered. Epoch 7 replaces it. Same host (Dublin), same
+decision rule as epoch 5, stats reset (epoch 5 archived).
+
+**Rules (each a change from epoch 5, named):**
+- **Entry:** the kg decision unchanged; a real FAK buy on Polymarket at the
+  ask + 1¢ (capped at the kg net edge), as epoch 6.
+- **Exit (changed: 2 s paper → 5 s live):** 5,000 ms after the fill, a real
+  FAK sell of the whole fill, 3 ticks under the best bid and never under the
+  entry price less 10¢ (`PK_EG_KG_EXIT_TICKS=3`, `PK_EG_KG_EXIT_MAX_LOSS=0.10`).
+  A sell refused because the shares are not credited yet is retried every
+  0.5 s at the wallet's balance; a partial fill or a bid under the floor is
+  retried as it stands; all for at most 10 s (`PK_EG_KG_EXIT_RETRY_MS`). What
+  stays unsold (or is under the venue's minimum) is held to settlement and
+  Polymarket redeems it. 1, 2 and 10 s exits stay paper beside it.
+- **Coins (changed):** BTC, ETH, SOL, XRP (`PK_EG_KG_ASSETS`). Chosen from
+  the epoch 5 data above.
+- **Hedge (changed):** none (`PK_EG_KG_HEDGE=no`).
+- **Size, phase A:** kelly_c, each trade capped at **$5** at its limit
+  (Polymarket's 5-share minimum still applies); open cost ≤ **$25**.
+- **Stops:** entries halt for the UTC day once realized live P&L ≤ **−$10**
+  (an exit's sale is booked when it sells, a held remainder at settlement);
+  3 Polymarket order errors in a row (entries or exits; a credit wait or a
+  floor refusal is not an error) halt until cleared by hand.
+
+**Phase A read, once, at 150 settled live trades** (≈ 1 day at epoch 5's
+rate on these coins; epoch 5 scaled to $5 trades gives t ≈ 5.9 at 0¢ and
+≈ 4.7 at 1¢/share slippage):
+1. **Primary:** live P&L (sale proceeds, held remainder at settlement, both
+   fees) > 0 with window-clustered t ≥ 2.
+2. **Slippage:** the mean of live exit average − the paper 5 s exit average
+   on the same positions (`kg_live_exit.slip`) ≥ −1.0¢/share.
+Both pass → phase B. Reported beside them: live entry fill rate vs epoch 5's
+42%, entry price vs the decision's ask, exit tries and credit waits, the share
+of shares held to settlement, and the paper 2 s exit on the same fills.
+
+**Phase B (only after phase A passes; changes only the three caps):**
+`PK_EG_KG_TRADE_USD=50`, `PK_EG_KG_MAX_OPEN_COST_USD=150`,
+`PK_EG_KG_DAY_LOSS_USD=50`; kelly_c then trades about $14 on average (epoch 5).
+Read at 300 more settled trades: P&L > 0, t ≥ 2, and the ¢/share no worse
+than phase A's by more than 1¢ (size must not eat the edge).
+
+**Kill conditions (any one stops the run and is reported):** cumulative live
+P&L ≤ −$25 in phase A (−$150 in B); a sell for more shares than were bought,
+or a sell with no fill behind it; any order the caps should have refused;
+more than 10% of trades with over 20% of their shares held to settlement (the
+exit path is broken); geoblock check failing.
+
+**Bookkeeping, allowed before the read:** if the first fills show the entry
+fee taken in shares (the wallet holds fewer shares than the ledger), the
+ledger's entry fee is corrected to match the wallet. Every trade is
+journaled with `held_after`, so the read can be recomputed either way.
+
+**Not allowed before the read:** changing the exit delay, ticks, floor or
+retry, the coins, the size rule or the caps, or excluding hours.
+
 ## The weekly re-fit
 
 `eg_refit.py` fits the sd multiplier per seconds-left band from the latest

@@ -85,6 +85,7 @@ impl Exec {
             order_id: ex.order_id,
             error: ex.error.or(ex.refused),
             ack_us: ex.decision_to_ack_us,
+            ..Default::default()
         }
     }
 
@@ -163,14 +164,19 @@ impl SimExec {
 }
 
 /// The live Kalshi-lead path (`PK_EG_KG_LIVE=yes`): FAK buys on Polymarket
-/// (each order capped at `PK_EG_KG_TRADE_USD` by `LiveExec` too) and IOC hedges
-/// on Kalshi. No redeemer: Polymarket redeems settled winners itself.
+/// (each order capped at `PK_EG_KG_TRADE_USD` by `LiveExec` too), then either
+/// IOC hedges on Kalshi (epoch 6) or FAK sells into the bids (the live exit,
+/// epoch 7). No redeemer: Polymarket redeems settled winners itself.
 pub struct KgExec {
     pub live: LiveExec<SdkSigner>,
     pub clob: Arc<ClobExec<SdkSigner>>,
     pub signature_type: u8,
-    pub kalshi: crate::kalshi_trade::KalshiTrader,
+    /// Only when hedging (`PK_EG_KG_HEDGE=yes`).
+    pub kalshi: Option<crate::kalshi_trade::KalshiTrader>,
 }
+
+/// Between two tries of a live exit's sell.
+const EXIT_RETRY_GAP: Duration = Duration::from_millis(500);
 
 impl KgExec {
     pub async fn connect(cfg: &Config) -> anyhow::Result<Self> {
@@ -191,11 +197,83 @@ impl KgExec {
             ..LiveLimits::default()
         };
         let live = LiveExec::new(clob.clone(), limits);
-        let key_id = cfg.kg.trade_key_id.clone().unwrap_or_default();
-        let path = cfg.kg.trade_key_path.clone().unwrap_or_default();
-        let pem = std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Kalshi trade key {}: {e}", path.display()))?;
-        let kalshi = crate::kalshi_trade::KalshiTrader::new(&cfg.kalshi_rest_url, &key_id, &pem)?;
+        let kalshi = if cfg.kg.hedge {
+            let key_id = cfg.kg.trade_key_id.clone().unwrap_or_default();
+            let path = cfg.kg.trade_key_path.clone().unwrap_or_default();
+            let pem =
+                std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("Kalshi trade key {}: {e}", path.display()))?;
+            Some(crate::kalshi_trade::KalshiTrader::new(&cfg.kalshi_rest_url, &key_id, &pem)?)
+        } else {
+            None
+        };
         Ok(Self { live, clob, signature_type: cfg.signature_type, kalshi })
+    }
+
+    /// The live exit: FAK sells of `shares` `ticks` under the best bid, never
+    /// under `floor`, until all are sold or `retry_ms` has passed. A sell
+    /// refused because the bought shares are not credited yet is retried at
+    /// the wallet's balance; a bid under the floor or a partial fill is
+    /// retried as it stands. Ends by reading what the wallet still holds.
+    pub async fn sell(&self, token: &str, shares: f64, ticks: u32, floor: f64, retry_ms: i64) -> LiveResult {
+        let t0 = Instant::now();
+        let deadline = t0 + Duration::from_millis(retry_ms.max(0) as u64);
+        let floor_d = Some(dec(floor, 3));
+        let mut out = LiveResult::default();
+        let mut want = shares;
+        loop {
+            out.tries += 1;
+            let mut wait_credit = false;
+            match self.clob.top(token).await {
+                Err(e) => {
+                    out.note = Some(format!("top: {e:#}"));
+                }
+                Ok(top) if dec(want, 2) < top.min_size => {
+                    // A remainder under the venue's minimum cannot be sold: held.
+                    out.note = Some(format!("{want:.2} under the minimum size {}", top.min_size));
+                    break;
+                }
+                Ok(top) => {
+                    let ex = self.live.exit_ticks(token, dec(want, 2), &top, ticks, floor_d, t0).await;
+                    if out.order_id.is_none() || ex.order_id.is_some() {
+                        out.order_id = ex.order_id.clone().or(out.order_id.take());
+                    }
+                    out.ack_us = out.ack_us.or(ex.decision_to_ack_us);
+                    if ex.shares > 0.0 {
+                        out.shares += ex.shares;
+                        out.usd += ex.usd;
+                        want -= ex.shares;
+                        out.error = None;
+                        out.note = None;
+                    } else if ex.balance_reject {
+                        // Not credited yet, or fewer shares than the ledger (a fee taken in shares).
+                        wait_credit = true;
+                        out.note = Some(format!("balance: {}", ex.error.clone().unwrap_or_default()));
+                    } else if let Some(r) = ex.refused {
+                        out.note = Some(r);
+                    } else if let Some(e) = ex.error {
+                        out.error = Some(e);
+                        break;
+                    }
+                }
+            }
+            if want < 0.01 || Instant::now() + EXIT_RETRY_GAP > deadline {
+                break;
+            }
+            tokio::time::sleep(EXIT_RETRY_GAP).await;
+            if wait_credit
+                && let Ok(held) = self.clob.token_balance(token, self.signature_type).await
+            {
+                let held = held.to_f64().unwrap_or(0.0);
+                if held > 0.0 && held < want {
+                    want = (held * 100.0).floor() / 100.0;
+                }
+            }
+        }
+        out.held_after = self.clob.token_balance(token, self.signature_type).await.ok().and_then(|h| h.to_f64());
+        if out.shares > 0.0 {
+            out.note = None;
+        }
+        out
     }
 
     /// A FAK buy of `shares` at up to `limit` (as [`Exec::enter`]).
@@ -212,6 +290,7 @@ impl KgExec {
             order_id: ex.order_id,
             error: ex.error.or(ex.refused),
             ack_us: ex.decision_to_ack_us,
+            ..Default::default()
         }
     }
 

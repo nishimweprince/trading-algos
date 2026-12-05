@@ -215,6 +215,20 @@ pub struct KgConfig {
     /// Live: the Kalshi key that trades (the feed keeps `KALSHI_API_KEY_ID`).
     pub trade_key_id: Option<String>,
     pub trade_key_path: Option<PathBuf>,
+    /// Live: hedge each fill on Kalshi (`PK_EG_KG_HEDGE`, epoch 6). Off with
+    /// the live exit: a sold Polymarket leg would leave the hedge naked.
+    pub hedge: bool,
+    /// Live (`PK_EG_KG_LIVE_EXIT=yes`, epoch 7): sell each fill into the bids
+    /// `exit_ms` after it with a real FAK, `exit_ticks` under the best bid and
+    /// never under the entry price less `exit_max_loss`; retried for
+    /// `exit_retry_ms` while the shares are not yet credited or the bid is
+    /// under the floor; what stays unsold is held to settlement.
+    pub live_exit: bool,
+    pub exit_ticks: u32,
+    pub exit_max_loss: f64,
+    pub exit_retry_ms: i64,
+    /// The coins the rule trades (`PK_EG_KG_ASSETS`; none = every feed coin).
+    pub assets: Option<Vec<String>>,
 }
 
 impl Config {
@@ -323,6 +337,15 @@ impl Config {
                 day_loss_usd: e.num("PK_EG_KG_DAY_LOSS_USD", 10.0)?,
                 trade_key_id: e.get("KALSHI_TRADE_KEY_ID"),
                 trade_key_path: e.get("KALSHI_TRADE_KEY_PATH").map(|p| expand(&p)),
+                hedge: !matches!(e.or("PK_EG_KG_HEDGE", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
+                live_exit: matches!(e.or("PK_EG_KG_LIVE_EXIT", "no").to_lowercase().as_str(), "yes" | "true" | "1" | "on"),
+                exit_ticks: e.int("PK_EG_KG_EXIT_TICKS", 3)? as u32,
+                exit_max_loss: e.num("PK_EG_KG_EXIT_MAX_LOSS", 0.10)?,
+                exit_retry_ms: e.int("PK_EG_KG_EXIT_RETRY_MS", 10_000)?,
+                assets: e
+                    .get("PK_EG_KG_ASSETS")
+                    .map(|v| v.split(',').map(|a| a.trim().to_uppercase()).filter(|a| !a.is_empty()).collect::<Vec<_>>())
+                    .filter(|v| !v.is_empty()),
             },
             study: StudyConfig {
                 on: !matches!(e.or("PK_EG_STUDY", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
@@ -396,6 +419,7 @@ impl Config {
             anyhow::ensure!(0.0 < c.kg.min_edge && c.kg.min_edge < c.kg.max_edge, "need 0 < PK_EG_KG_MIN_EDGE < PK_EG_KG_MAX_EDGE");
             anyhow::ensure!(0.0 < c.kg.min_px && c.kg.min_px < c.kg.max_px && c.kg.max_px < 1.0, "need 0 < KG_MIN_PX < KG_MAX_PX < 1");
             anyhow::ensure!(c.kg.exit_ms > 0 && c.kg.shares >= 5.0, "PK_EG_KG_EXIT_MS > 0 and PK_EG_KG_SHARES ≥ 5");
+            anyhow::ensure!(!c.kg.live_exit || c.kg.live, "PK_EG_KG_LIVE_EXIT=yes needs PK_EG_KG_LIVE=yes");
             if c.kg.live {
                 anyhow::ensure!(
                     e.get("PK_EG_KG_LIVE_CONFIRM").as_deref() == Some("yes"),
@@ -406,8 +430,21 @@ impl Config {
                 anyhow::ensure!(c.signature_type <= 3, "POLY_SIGNATURE_TYPE must be 0..=3");
                 anyhow::ensure!(c.signature_type == 0 || c.funder.is_some(), "POLY_SIGNATURE_TYPE={} needs POLY_FUNDER", c.signature_type);
                 anyhow::ensure!(
-                    c.kg.trade_key_id.is_some() && c.kg.trade_key_path.is_some(),
-                    "PK_EG_KG_LIVE hedges on Kalshi: set KALSHI_TRADE_KEY_ID and KALSHI_TRADE_KEY_PATH"
+                    !c.kg.hedge || (c.kg.trade_key_id.is_some() && c.kg.trade_key_path.is_some()),
+                    "PK_EG_KG_LIVE hedges on Kalshi: set KALSHI_TRADE_KEY_ID and KALSHI_TRADE_KEY_PATH (or PK_EG_KG_HEDGE=no)"
+                );
+                anyhow::ensure!(
+                    !(c.kg.live_exit && c.kg.hedge),
+                    "PK_EG_KG_LIVE_EXIT sells the Polymarket leg: set PK_EG_KG_HEDGE=no (a hedge would be left naked)"
+                );
+                anyhow::ensure!(c.kg.exit_ticks <= 10, "PK_EG_KG_EXIT_TICKS must be at most 10");
+                anyhow::ensure!(
+                    c.kg.exit_max_loss > 0.0 && c.kg.exit_max_loss <= 0.5,
+                    "PK_EG_KG_EXIT_MAX_LOSS must be in (0, 0.5]"
+                );
+                anyhow::ensure!(
+                    (0..=60_000).contains(&c.kg.exit_retry_ms),
+                    "PK_EG_KG_EXIT_RETRY_MS must be in [0, 60000]"
                 );
                 anyhow::ensure!(c.kg.trade_usd >= 1.0 && c.kg.trade_usd <= 50.0, "PK_EG_KG_TRADE_USD must be in [1, 50]");
                 anyhow::ensure!(c.kg.day_loss_usd > 0.0, "PK_EG_KG_DAY_LOSS_USD must be positive");
@@ -606,6 +643,32 @@ mod tests {
         big.push(("PK_EG_KG_TRADE_USD", "100"));
         assert!(Config::from_vars(vars(&big)).is_err());
         assert!(!Config::from_vars(vars(&base[..3])).unwrap().kg.live);
+    }
+
+    #[test]
+    fn kg_live_exit_is_unhedged_and_needs_no_kalshi_trade_key() {
+        let base = vec![("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"), ("PK_EG_KG", "yes"),
+                        ("PK_EG_KG_LIVE", "yes"), ("PK_EG_KG_LIVE_CONFIRM", "yes"), ("POLY_PRIVATE_KEY", "0xabc"),
+                        ("POLY_FUNDER", "0xdef"), ("POLY_SIGNATURE_TYPE", "3"), ("PK_EG_KG_MAX_OPEN_COST_USD", "25"),
+                        ("PK_EG_KG_LIVE_EXIT", "yes")];
+        // The default hedge is on: it would be left naked, and wants a Kalshi trade key.
+        assert!(Config::from_vars(vars(&base)).is_err());
+        let mut v = base.clone();
+        v.extend([("KALSHI_TRADE_KEY_ID", "tk"), ("KALSHI_TRADE_KEY_PATH", "/t.pem")]);
+        assert!(Config::from_vars(vars(&v)).unwrap_err().to_string().contains("PK_EG_KG_HEDGE=no"));
+        let mut v = base.clone();
+        v.extend([("PK_EG_KG_HEDGE", "no"), ("PK_EG_KG_ASSETS", "btc, ETH,,sol")]);
+        let c = Config::from_vars(vars(&v)).unwrap();
+        assert!(c.kg.live_exit && !c.kg.hedge);
+        assert_eq!((c.kg.exit_ticks, c.kg.exit_max_loss, c.kg.exit_retry_ms), (3, 0.10, 10_000));
+        assert_eq!(c.kg.assets.as_deref(), Some(&["BTC".to_string(), "ETH".into(), "SOL".into()][..]));
+        let mut bad = v.clone();
+        bad.push(("PK_EG_KG_EXIT_MAX_LOSS", "0"));
+        assert!(Config::from_vars(vars(&bad)).is_err());
+        // The live exit without live entries is refused.
+        let paper = [("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"), ("PK_EG_KG", "yes"),
+                     ("PK_EG_KG_LIVE_EXIT", "yes")];
+        assert!(Config::from_vars(vars(&paper)).unwrap_err().to_string().contains("PK_EG_KG_LIVE=yes"));
     }
 
     #[test]

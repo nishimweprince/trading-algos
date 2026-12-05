@@ -62,6 +62,9 @@ enum Cmd {
     /// Live Kalshi lead: Kalshi balance and one IOC that cannot fill (YES bid
     /// at 1¢ on a market whose YES ask is at least 5¢), plus Polymarket cash.
     CheckKalshi,
+    /// Live Kalshi lead, unhedged (the live exit): geoblock, the wallet signs
+    /// in, and its cash covers a trade. Sends no order.
+    CheckKg,
 }
 
 /// A socket frame, queued by the feed's reader and applied by one task, so
@@ -247,7 +250,7 @@ impl App {
 
     fn dispatch(self: &Arc<Self>, actions: Vec<Action>) {
         for a in actions {
-            if matches!(a, Action::KgEnter { .. } | Action::KgHedge { .. }) {
+            if matches!(a, Action::KgEnter { .. } | Action::KgHedge { .. } | Action::KgExit { .. }) {
                 self.dispatch_kg(a);
                 continue;
             }
@@ -264,7 +267,7 @@ impl App {
                         let r = exec.redeem(&condition_id).await.map_err(|e| format!("{e:#}"));
                         app.engine.lock().on_redeemed(&condition_id, r, now_ns());
                     }
-                    Action::KgEnter { .. } | Action::KgHedge { .. } => {}
+                    Action::KgEnter { .. } | Action::KgHedge { .. } | Action::KgExit { .. } => {}
                 }
                 app.flush();
             });
@@ -288,9 +291,17 @@ impl App {
                     app.flush();
                     app.dispatch(next);
                 }
+                Action::KgExit { id, asset, token, shares, ticks, floor, retry_ms } => {
+                    let r = kx.sell(&token, shares, ticks, floor, retry_ms).await;
+                    tracing::warn!(id, asset, sold = r.shares, usd = r.usd, tries = r.tries, error = ?r.error,
+                                   note = ?r.note, held_after = ?r.held_after, "kg_exit_ack");
+                    app.engine.lock().on_kg_exit(id, r, now_ns());
+                    app.flush();
+                }
                 Action::KgHedge { id, ticker, bid, yes_price, count } => {
+                    let Some(kalshi) = kx.kalshi.as_ref() else { return };
                     let cid = format!("eg-{id}-{}", now_ns() / 1_000_000);
-                    let f = kx.kalshi.ioc(&ticker, bid, yes_price, count, &cid).await;
+                    let f = kalshi.ioc(&ticker, bid, yes_price, count, &cid).await;
                     tracing::warn!(id, ticker, got = f.got, error = ?f.error, ack_us = f.ack_us, "kg_hedge_ack");
                     app.engine.lock().on_kg_hedge(id, bid, count, f, now_ns());
                     app.flush();
@@ -385,6 +396,7 @@ async fn main() -> anyhow::Result<()> {
     match args.cmd.unwrap_or(Cmd::Run) {
         Cmd::Check => check(cfg).await,
         Cmd::CheckKalshi => check_kalshi(cfg).await,
+        Cmd::CheckKg => check_kg(cfg).await,
         Cmd::Run => run(cfg).await,
     }
 }
@@ -506,12 +518,29 @@ async fn check(cfg: Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn check_kg(cfg: Config) -> anyhow::Result<()> {
+    anyhow::ensure!(cfg.kg.live, "check-kg is for PK_EG_KG_LIVE=yes settings");
+    println!("geoblock: allowed from {}", geoblock_ok(&cfg.geo_allow).await?);
+    let kx = KgExec::connect(&cfg).await?;
+    let cash = kx.cash().await?;
+    println!("Polymarket: authenticated; cash {cash:.2} pUSD");
+    println!(
+        "kg: hedge {}, live exit {} at {} ms ({} ticks under the bid, floor entry − {:.2}), coins {:?}, size {} ≤ ${:.2}/trade, open ≤ ${:.2}, day loss ${:.2}",
+        cfg.kg.hedge, cfg.kg.live_exit, cfg.kg.exit_ms, cfg.kg.exit_ticks, cfg.kg.exit_max_loss,
+        cfg.kg.assets, cfg.kg.size, cfg.kg.trade_usd, cfg.kg.max_open_cost_usd, cfg.kg.day_loss_usd
+    );
+    anyhow::ensure!(cash >= cfg.kg.trade_usd, "cash {cash:.2} is under PK_EG_KG_TRADE_USD");
+    Ok(())
+}
+
 async fn check_kalshi(cfg: Config) -> anyhow::Result<()> {
     anyhow::ensure!(cfg.kg.live, "check-kalshi is for PK_EG_KG_LIVE=yes settings");
     println!("geoblock: allowed from {}", geoblock_ok(&cfg.geo_allow).await?);
+    anyhow::ensure!(cfg.kg.hedge, "check-kalshi checks the hedge's key: PK_EG_KG_HEDGE=no needs none");
     let kx = KgExec::connect(&cfg).await?;
+    let kalshi = kx.kalshi.as_ref().ok_or_else(|| anyhow::anyhow!("no Kalshi trader"))?;
     println!("Polymarket: authenticated; cash {:.2} pUSD", kx.cash().await?);
-    println!("Kalshi: balance ${:.2}", kx.kalshi.balance().await?);
+    println!("Kalshi: balance ${:.2}", kalshi.balance().await?);
     // A live BTC window's Kalshi market; an IOC YES bid at 1¢ cannot fill while the YES ask is ≥ 5¢.
     let discovery = Discovery::new(&cfg.gamma_url, &cfg.kalshi_rest_url);
     let now = now_ns() / NS;
@@ -525,7 +554,7 @@ async fn check_kalshi(cfg: Config) -> anyhow::Result<()> {
     };
     let yes_ask = px("yes_ask_dollars").or_else(|| px("yes_ask").map(|c| c / 100.0));
     anyhow::ensure!(yes_ask.is_some_and(|a| a >= 0.05), "{ticker}: YES ask {yes_ask:?} is under 5¢ (or unknown): a 1¢ bid could fill, retry later");
-    let f = kx.kalshi.ioc(&ticker, true, 0.01, 1.0, &format!("eg-check-{now}")).await;
+    let f = kalshi.ioc(&ticker, true, 0.01, 1.0, &format!("eg-check-{now}")).await;
     println!("IOC YES bid 1 @ 0.01 on {ticker}: got {} fee {:.4} ack {} µs error {:?}", f.got, f.fee, f.ack_us, f.error);
     anyhow::ensure!(f.error.is_none(), "the Kalshi order was refused");
     Ok(())
@@ -559,12 +588,25 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     let kg_exec = if cfg.kg.live {
         let country = geoblock_ok(&cfg.geo_allow).await?;
         let k = Arc::new(KgExec::connect(&cfg).await?);
-        let (pm, ks) = (k.cash().await?, k.kalshi.balance().await?);
-        tracing::warn!(country, pm_cash = pm, kalshi_cash = ks, trade_usd = cfg.kg.trade_usd,
-                       max_open = cfg.kg.max_open_cost_usd, day_loss = cfg.kg.day_loss_usd, size = cfg.kg.size,
-                       "pk-endgame kg LIVE: real Polymarket entries, hedged on Kalshi, held to settlement");
-        anyhow::ensure!(pm >= cfg.kg.trade_usd && ks >= cfg.kg.trade_usd,
-                        "kg live needs at least PK_EG_KG_TRADE_USD on each venue (Polymarket {pm:.2}, Kalshi {ks:.2})");
+        let pm = k.cash().await?;
+        let ks = match k.kalshi.as_ref() {
+            Some(kalshi) => Some(kalshi.balance().await?),
+            None => None,
+        };
+        let how = if cfg.kg.live_exit {
+            "pk-endgame kg LIVE: real Polymarket entries, sold into the bids at the exit (unhedged)"
+        } else if cfg.kg.hedge {
+            "pk-endgame kg LIVE: real Polymarket entries, hedged on Kalshi, held to settlement"
+        } else {
+            "pk-endgame kg LIVE: real Polymarket entries, unhedged, held to settlement"
+        };
+        tracing::warn!(country, pm_cash = pm, kalshi_cash = ?ks, trade_usd = cfg.kg.trade_usd, exit_ms = cfg.kg.exit_ms,
+                       assets = ?cfg.kg.assets, max_open = cfg.kg.max_open_cost_usd, day_loss = cfg.kg.day_loss_usd,
+                       size = cfg.kg.size, "{how}");
+        anyhow::ensure!(pm >= cfg.kg.trade_usd, "kg live needs at least PK_EG_KG_TRADE_USD on Polymarket ({pm:.2})");
+        if let Some(ks) = ks {
+            anyhow::ensure!(ks >= cfg.kg.trade_usd, "kg live hedging needs at least PK_EG_KG_TRADE_USD on Kalshi ({ks:.2})");
+        }
         Some(k)
     } else {
         None
