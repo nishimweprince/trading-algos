@@ -5,6 +5,11 @@ one pass on `feat/pk-bpx` while the Azure VM was being set up, so each entry
 lists what that milestone delivers in this branch and what its acceptance
 still needs on the host.
 
+## Streaming report (2026-12-05)
+- `report` folds the journal one record at a time. It used to parse 3 days
+  (~470 MB of JSON) into memory, which exhausted the 3.8 GB VM and hung it.
+  RUNBOOK §9 now runs it under `systemd-run --scope -p MemoryMax=768M`.
+
 ## Public status page (2026-12-03)
 - The page moves from `/bpx` to `/` and takes the design of the sx-live
   page: summaries (results, risk, maker, taker, feeds, recorder), a chart of
