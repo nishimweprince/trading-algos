@@ -185,6 +185,9 @@ pub enum Action {
     /// Live Kalshi lead: the fill's hedge, an IOC on Kalshi (`bid` buys YES,
     /// else sells YES = buys NO), limit quoted as the YES price.
     KgHedge { id: u64, ticker: String, bid: bool, yes_price: f64, count: f64 },
+    /// Live Kalshi lead with the live exit: a FAK sell of the fill into the
+    /// bids, `ticks` under the best bid, never under `floor`.
+    KgExit { id: u64, asset: String, token: String, shares: f64, ticks: u32, floor: f64, retry_ms: i64 },
 }
 
 /// The simulated order path (`PK_EG_EXEC=sim`): a paper fill lands at
@@ -228,6 +231,13 @@ pub struct LiveResult {
     pub order_id: Option<String>,
     pub error: Option<String>,
     pub ack_us: Option<u64>,
+    /// An exit that sold nothing for no fault of the venue (shares not yet
+    /// credited, bid under the floor): not counted as an order error.
+    pub note: Option<String>,
+    /// An exit: the token balance the wallet held after it, when read.
+    pub held_after: Option<f64>,
+    /// An exit: the sell orders it took (credit waits and partial fills retry).
+    pub tries: u32,
 }
 
 /// One Kalshi market's book: YES bids and NO bids (a NO bid at p is a YES ask at 1 − p).
@@ -2558,6 +2568,117 @@ mod tests {
         e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
         e.evaluate_kg(0, t, "kalshi");
         assert!(e.take_kg_actions().is_empty());
+    }
+
+    fn kg_exit_engine(extra: &[(&str, &str)]) -> Engine {
+        let mut kv = vec![("PK_EG_KG", "yes"), ("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"),
+                          ("PK_EG_KG_LIVE", "yes"), ("PK_EG_KG_LIVE_CONFIRM", "yes"), ("POLY_PRIVATE_KEY", "0xabc"),
+                          ("POLY_FUNDER", "0xdef"), ("POLY_SIGNATURE_TYPE", "3"), ("PK_EG_KG_HEDGE", "no"),
+                          ("PK_EG_KG_LIVE_EXIT", "yes"), ("PK_EG_KG_EXIT_MS", "5000"), ("PK_EG_KG_MAX_OPEN_COST_USD", "25")];
+        kv.extend_from_slice(extra);
+        let mut e = Engine::new(cfg_with(&kv), Persisted::default());
+        e.set_window(window(), OPEN * NS);
+        e
+    }
+
+    /// An entry on the standard books; returns (id, shares, fill time).
+    fn kg_exit_entry(e: &mut Engine) -> (u64, f64, i64) {
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        let acts = e.take_kg_actions();
+        let Action::KgEnter { id, limit, shares, .. } = acts[0].clone() else { panic!("{acts:?}") };
+        // Unhedged: the $5 cap is the Polymarket leg alone (5 / 0.54 = 9.25 shares).
+        assert_eq!((limit, shares), (0.54, 9.25));
+        let fill_t = t + 60_000_000;
+        e.on_kg_live(id, LiveResult { shares, usd: shares * 0.53, ..Default::default() }, fill_t);
+        assert!(e.take_kg_actions().is_empty(), "no Kalshi hedge with PK_EG_KG_HEDGE=no");
+        (id, shares, fill_t)
+    }
+
+    #[test]
+    fn kg_live_exit_sells_the_fill_once_at_5s_and_books_the_sale() {
+        let mut e = kg_exit_engine(&[]);
+        let (id, shares, fill_t) = kg_exit_entry(&mut e);
+        let cost = shares * 0.53 + taker_fee(0.53, shares, 0.05, 1.0);
+        assert!((e.kg_open_cost() - cost).abs() < 1e-9);
+        e.fills_due(fill_t + 4 * NS);
+        assert!(e.take_kg_actions().is_empty(), "the 1 s probe exit is paper");
+        e.on_poly(&book_frame("UP", 0.57, 0.58, 100.0), fill_t + 4_500_000_000);
+        e.fills_due(fill_t + 5 * NS);
+        let acts = e.take_kg_actions();
+        let Action::KgExit { id: xid, shares: xs, ticks, floor, retry_ms, .. } = acts[0].clone() else { panic!("{acts:?}") };
+        assert_eq!((xid, xs, ticks, retry_ms), (id, shares, 3, 10_000));
+        assert!((floor - 0.43).abs() < 1e-9, "entry 0.53 less the 10¢ max loss: {floor}");
+        let recs = e.take_records();
+        assert_eq!(kinds(&recs, "kg_live_exit_sent").len(), 1);
+        assert!(kinds(&recs, "kg_exit").iter().all(|x| x["traded"] == false));
+        // Sent once, even as later probes come due.
+        e.fills_due(fill_t + 11 * NS);
+        assert!(e.take_kg_actions().is_empty());
+        let r = LiveResult { shares, usd: shares * 0.57, held_after: Some(0.0), tries: 1, ..Default::default() };
+        e.on_kg_exit(id, r, fill_t + 5_300_000_000);
+        let x = kinds(&e.take_records(), "kg_live_exit");
+        let booked = shares * 0.57 - taker_fee(0.57, shares, 0.05, 1.0) - cost;
+        assert!((x[0]["pnl_sold"].as_f64().unwrap() - booked).abs() < 1e-3, "{}", x[0]);
+        assert!(x[0]["slip"].as_f64().unwrap().abs() < 1e-9, "paper sold at the same 0.57 bid");
+        assert!((e.p.kg_realized.values().sum::<f64>() - booked).abs() < 1e-9);
+        assert!(e.kg_open_cost().abs() < 1e-9, "sold: no open cost");
+        // Settlement adds nothing for a position already sold, whatever the outcome.
+        e.kg_resolved("BTC", OPEN, "no", None, fill_t + 20 * 60 * NS);
+        let st = kinds(&e.take_records(), "kg_settle");
+        assert!((st[0]["pnl"].as_f64().unwrap() - booked).abs() < 1e-3);
+        assert!((e.p.kg_realized.values().sum::<f64>() - booked).abs() < 1e-9);
+    }
+
+    #[test]
+    fn kg_live_exit_holds_what_it_could_not_sell_and_halts_on_exit_errors() {
+        let mut e = kg_exit_engine(&[]);
+        let (id, shares, fill_t) = kg_exit_entry(&mut e);
+        let cost = shares * 0.53 + taker_fee(0.53, shares, 0.05, 1.0);
+        e.fills_due(fill_t + 5 * NS);
+        let _ = e.take_kg_actions();
+        // 4 sold; the wallet still holds 5.2 (a little under the ledger's 5.25).
+        let r = LiveResult { shares: 4.0, usd: 4.0 * 0.57, held_after: Some(5.2), note: Some("x".into()), ..Default::default() };
+        e.on_kg_exit(id, r, fill_t + 6 * NS);
+        assert!((e.kg_open_cost() - cost * 5.25 / shares).abs() < 1e-9);
+        e.kg_resolved("BTC", OPEN, "yes", None, fill_t + 20 * 60 * NS);
+        let st = kinds(&e.take_records(), "kg_settle");
+        let want = 4.0 * 0.57 - taker_fee(0.57, 4.0, 0.05, 1.0) + 5.2 - cost;
+        assert!((st[0]["pnl"].as_f64().unwrap() - want).abs() < 1e-3, "{}", st[0]);
+        assert!((e.p.kg_realized.values().sum::<f64>() - want).abs() < 1e-6);
+        assert!(!e.kg_halted(fill_t));
+        // Exit errors (not notes) count toward the Polymarket halt; a sale resets it.
+        let mut e = kg_exit_engine(&[]);
+        let (_, _, fill_t) = kg_exit_entry(&mut e);
+        let mut p = e.p.kg[0].clone();
+        for n in 0..4 {
+            p.id = 100 + n;
+            e.p.kg.push(p.clone());
+        }
+        let err = || LiveResult { error: Some("500".into()), ..Default::default() };
+        e.on_kg_exit(100, err(), fill_t);
+        e.on_kg_exit(101, LiveResult { note: Some("balance: not enough".into()), ..Default::default() }, fill_t);
+        e.on_kg_exit(101, err(), fill_t);
+        assert!(!e.kg_halted(fill_t));
+        e.on_kg_exit(102, err(), fill_t);
+        assert!(e.kg_halted(fill_t + 3 * 86_400 * NS), "three errors in a row: sticky");
+    }
+
+    #[test]
+    fn kg_assets_limit_the_coins_the_rule_trades() {
+        let mut e = kg_exit_engine(&[("PK_EG_KG_ASSETS", "ETH,SOL")]);
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+        e.evaluate_kg(0, t, "kalshi");
+        assert!(e.take_kg_actions().is_empty());
+        assert!(kinds(&e.take_records(), "kg_decision").is_empty());
+        let mut e = kg_exit_engine(&[("PK_EG_KG_ASSETS", "eth, btc")]);
+        let _ = kg_exit_entry(&mut e);
     }
 
     #[test]

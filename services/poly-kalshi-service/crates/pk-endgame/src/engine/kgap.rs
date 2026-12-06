@@ -97,6 +97,30 @@ pub struct KgPos {
     /// Live: what the Kalshi hedge got (`None` until it answers, or none sent).
     #[serde(default)]
     pub hedge: Option<Hedge>,
+    /// Live exit: the sell went out (it is sent once, even across a restart).
+    #[serde(default)]
+    pub live_exit_sent: bool,
+    /// Live exit: what the sells got, and the P&L already booked for them.
+    #[serde(default)]
+    pub live_sold: f64,
+    #[serde(default)]
+    pub live_proceeds: f64,
+    #[serde(default)]
+    pub live_exit_fee: f64,
+    #[serde(default)]
+    pub live_booked: f64,
+    /// Live exit: shares the wallet still held after the sell, when read
+    /// (settlement pays on these, not on the ledger's remainder).
+    #[serde(default)]
+    pub live_held_after: Option<f64>,
+}
+
+impl KgPos {
+    /// Live: the shares still held (all of them until the exit sells).
+    fn live_left(&self) -> f64 {
+        let ledger = (self.shares - self.live_sold).max(0.0);
+        self.live_held_after.map_or(ledger, |h| h.min(ledger))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -179,7 +203,10 @@ impl Engine {
             .kg
             .iter()
             .filter(|p| p.variant.is_empty() && (p.live || !p.due.is_empty()))
-            .map(|p| p.usd + p.fee + p.hedge.as_ref().map_or(0.0, |h| h.usd + h.fee))
+            .map(|p| {
+                let left = if p.live { (p.shares - p.live_sold).max(0.0) / p.shares.max(1e-9) } else { 1.0 };
+                (p.usd + p.fee) * left + p.hedge.as_ref().map_or(0.0, |h| h.usd + h.fee)
+            })
             .sum();
         held + self.kg_pending.iter().filter(|o| o.variant.is_empty()).map(|o| o.limit * o.shares).sum::<f64>()
             + self.kg_inflight.values().map(|o| o.limit * o.shares).sum::<f64>()
@@ -212,6 +239,9 @@ impl Engine {
         let since_open = t_ns as f64 / NS as f64 - open as f64;
         let left = (open + WINDOW_S) as f64 - t_ns as f64 / NS as f64;
         if since_open < kg.after_open_s as f64 || left <= kg.before_close_s as f64 {
+            return;
+        }
+        if kg.assets.as_ref().is_some_and(|a| !a.iter().any(|x| x.eq_ignore_ascii_case(&w.asset))) {
             return;
         }
         let gate = |e: &mut Self, why: &'static str| e.wstate.entry((i, open)).or_default().kg_gate = Some(why);
@@ -276,10 +306,12 @@ impl Engine {
         // Live: both legs of one trade within PK_EG_KG_TRADE_USD; a fill must be hedgeable.
         let mut leg_cost = limit;
         if live {
-            let Some(k_top) = self.hedge_book(i, open, up, t_ns).and_then(|(lv, _)| lv.first().map(|l| l.0)) else {
-                return gate(self, "no_hedge_book");
-            };
-            leg_cost = limit + k_top;
+            if kg.hedge {
+                let Some(k_top) = self.hedge_book(i, open, up, t_ns).and_then(|(lv, _)| lv.first().map(|l| l.0)) else {
+                    return gate(self, "no_hedge_book");
+                };
+                leg_cost = limit + k_top;
+            }
             shares = shares.min(floor2(kg.trade_usd / leg_cost));
         }
         if shares < 5.0 - 1e-9 {
@@ -415,6 +447,9 @@ impl Engine {
                 if at > t_ns {
                     break;
                 }
+                if p.live && d == self.cfg.kg.exit_ms && self.cfg.kg.live_exit && !p.live_exit_sent {
+                    self.kg_live_exit(n, t_ns);
+                }
                 self.kg_exit(n, d, t_ns - at > LATE_MS * 1_000_000, t_ns);
             }
         }
@@ -456,6 +491,12 @@ impl Engine {
             variant: o.variant.to_owned(),
             live: false,
             hedge: None,
+            live_exit_sent: false,
+            live_sold: 0.0,
+            live_proceeds: 0.0,
+            live_exit_fee: 0.0,
+            live_booked: 0.0,
+            live_held_after: None,
         });
         self.dirty = true;
     }
@@ -505,8 +546,17 @@ impl Engine {
             variant: String::new(),
             live: true,
             hedge: None,
+            live_exit_sent: false,
+            live_sold: 0.0,
+            live_proceeds: 0.0,
+            live_exit_fee: 0.0,
+            live_booked: 0.0,
+            live_held_after: None,
         });
         self.dirty = true;
+        if !self.cfg.kg.hedge {
+            return;
+        }
         // The hedge, on Kalshi's book as it stands now.
         let ticker = w.kalshi_ticker.clone();
         let book = self.hedge_book(o.asset, o.open, o.up, t_ns);
@@ -570,6 +620,85 @@ impl Engine {
         }
     }
 
+    /// Live: books `pnl` to the UTC day's realized P&L; past the day's loss
+    /// limit, entries stop for the day.
+    fn kg_book(&mut self, pnl: f64, t_ns: i64) {
+        let d = self.p.kg_realized.entry(day_of(t_ns / NS)).or_default();
+        *d += pnl;
+        let today = *d;
+        self.dirty = true;
+        if today <= -self.cfg.kg.day_loss_usd {
+            self.kg_halt(format!("day loss {today:.2} ≤ −{:.2}", self.cfg.kg.day_loss_usd), false, t_ns);
+        }
+    }
+
+    /// Live exit: sends position `n`'s sell (once; also while entries are
+    /// halted or killed, since it takes risk off).
+    fn kg_live_exit(&mut self, n: usize, t_ns: i64) {
+        let kg = &self.cfg.kg;
+        let (ticks, max_loss, retry_ms) = (kg.exit_ticks, kg.exit_max_loss, kg.exit_retry_ms);
+        let bid = self.books.get(&self.p.kg[n].token).and_then(Book::best_bid);
+        let p = &mut self.p.kg[n];
+        p.live_exit_sent = true;
+        let entry_avg = p.usd / p.shares.max(1e-9);
+        let floor = (entry_avg - max_loss).max(0.01);
+        let shares = floor2(p.shares);
+        let (id, asset, token, open) = (p.id, p.asset.clone(), p.token.clone(), p.open);
+        let held_ms = (t_ns - p.entry_ns) / 1_000_000;
+        self.dirty = true;
+        self.record(
+            t_ns,
+            "kg_live_exit_sent",
+            json!({"id": id, "asset": asset, "open": open, "shares": shares, "entry_avg": r4(entry_avg),
+                   "floor": r4(floor), "ticks": ticks, "bid": bid, "held_ms": held_ms, "epoch": self.cfg.epoch}),
+        );
+        self.kg_actions.push(Action::KgExit { id, asset, token, shares, ticks, floor, retry_ms });
+    }
+
+    /// Live exit: what the sells got. The sold part's P&L is booked now; the
+    /// rest is held to settlement. An exit error (not a credit wait or a bid
+    /// under the floor) counts toward the Polymarket error halt.
+    pub fn on_kg_exit(&mut self, id: u64, r: LiveResult, t_ns: i64) {
+        let Some(n) = self.p.kg.iter().position(|p| p.id == id && p.live) else { return };
+        let ai = self.asset_index(&self.p.kg[n].asset).unwrap_or(0);
+        let (rate, exponent) =
+            self.windows.get(&(ai, self.p.kg[n].open)).map_or((0.0, 1.0), |w| (w.fee_rate, w.fee_exponent));
+        let fee = if r.shares > 1e-9 { taker_fee(r.usd / r.shares, r.shares, rate, exponent) } else { 0.0 };
+        let exit_ms = self.cfg.kg.exit_ms;
+        let p = &mut self.p.kg[n];
+        let cost_ps = (p.usd + p.fee) / p.shares.max(1e-9);
+        let booked = r.usd - fee - cost_ps * r.shares;
+        p.live_sold += r.shares;
+        p.live_proceeds += r.usd;
+        p.live_exit_fee += fee;
+        p.live_booked += booked;
+        if r.held_after.is_some() {
+            p.live_held_after = r.held_after;
+        }
+        let paper = p.exits.iter().find(|x| x.delay_ms == exit_ms && x.sold > 1e-9).map(|x| x.proceeds / x.sold);
+        let avg = (r.shares > 1e-9).then(|| r.usd / r.shares);
+        let body = json!({"id": id, "asset": p.asset, "open": p.open, "side": if p.up { "up" } else { "down" },
+                          "shares": r4(p.shares), "sold": r4(r.shares), "usd": r4(r.usd), "fee": r6(fee),
+                          "avg": avg.map(r4), "entry_avg": r4(p.usd / p.shares.max(1e-9)), "paper_avg": paper.map(r4),
+                          "slip": avg.zip(paper).map(|(a, b)| r4(a - b)), "pnl_sold": r4(booked),
+                          "left": r4(p.live_left()), "held_after": r.held_after.map(r4), "tries": r.tries,
+                          "order_id": r.order_id, "error": r.error, "note": r.note, "ack_us": r.ack_us,
+                          "held_ms": (t_ns - p.entry_ns) / 1_000_000, "epoch": self.cfg.epoch});
+        self.dirty = true;
+        self.record(t_ns, "kg_live_exit", body);
+        if r.shares > 1e-9 {
+            self.kg_pm_errors = 0;
+        } else if let Some(e) = r.error {
+            self.kg_pm_errors += 1;
+            if self.kg_pm_errors >= PM_ERRORS_HALT {
+                self.kg_halt(format!("polymarket: {} errors in a row, last exit {e}", self.kg_pm_errors), true, t_ns);
+            }
+        }
+        if booked.abs() > 0.0 {
+            self.kg_book(booked, t_ns);
+        }
+    }
+
     /// Sells position `n` into the bids at `delay_ms` (paper; each delay is
     /// scored as if the whole position were sold then).
     fn kg_exit(&mut self, n: usize, delay_ms: i64, late: bool, t_ns: i64) {
@@ -625,16 +754,13 @@ impl Engine {
             let traded = p.exits.iter().find(|x| x.traded);
             // Live: held to settlement with its Kalshi hedge (settled on Kalshi's own outcome).
             let k_leg = kalshi_leg(p.hedge.as_ref(), p.up, outcome, kalshi);
-            let pnl = if p.live { hold + k_leg } else { traded.map_or(hold, exit_pnl) };
+            // Live: what the exit sold, plus what was still held, paid at settlement.
+            let live_pnl = p.live_proceeds - p.live_exit_fee + p.live_left() * payout - cost;
+            let pnl = if p.live { live_pnl + k_leg } else { traded.map_or(hold, exit_pnl) };
             self.dirty = true;
             if p.live {
-                let day = day_of(t_ns / NS);
-                let d = self.p.kg_realized.entry(day.clone()).or_default();
-                *d += pnl;
-                let today = *d;
-                if today <= -self.cfg.kg.day_loss_usd {
-                    self.kg_halt(format!("day loss {today:.2} ≤ −{:.2}", self.cfg.kg.day_loss_usd), false, t_ns);
-                }
+                // The exit's share of it was booked when it sold.
+                self.kg_book(pnl - p.live_booked, t_ns);
             }
             self.record(
                 t_ns,
@@ -644,6 +770,7 @@ impl Engine {
                        "pnl": r4(pnl), "per_share": r4(pnl / p.shares.max(1e-9)),
                        "sold": traded.map(|x| r4(x.sold)), "hold_pnl": r4(hold), "exits": exits, "epoch": p.epoch,
                        "variant": p.variant, "live": p.live, "kalshi": kalshi, "k_leg": r4(k_leg),
+                       "live_sold": p.live.then(|| r4(p.live_sold)), "live_held": p.live.then(|| r4(p.live_left())),
                        "hedge": p.hedge.as_ref().map(|h| json!({"want": h.want, "got": r4(h.got), "usd": r4(h.usd), "fee": r4(h.fee)}))}),
             );
         }

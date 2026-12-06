@@ -234,6 +234,26 @@ positions and P&L (`kg_decision`, `kg_fill` / `kg_no_fill`, `kg_exit`,
 even in live mode. `PK_EG_KG=no` turns it off; it needs the Kalshi key.
 The page's "Kalshi lead" section shows it.
 
+### Live Kalshi lead (`PK_EG_KG_LIVE=yes`, epochs 6 and 7)
+
+Real FAK buys on Polymarket (`PK_EG_KG_LIVE_CONFIRM=yes`, a wallet, IE via
+`PK_EG_GEO_ALLOW`); everything else stays paper. After each fill, either:
+
+- **epoch 6** (`PK_EG_KG_HEDGE=yes`, the default): an IOC hedge on Kalshi
+  (needs `KALSHI_TRADE_KEY_ID` / `KALSHI_TRADE_KEY_PATH`), held to settlement;
+- **epoch 7** (`PK_EG_KG_HEDGE=no`, `PK_EG_KG_LIVE_EXIT=yes`): a real FAK sell
+  `PK_EG_KG_EXIT_MS` after the fill, `PK_EG_KG_EXIT_TICKS` under the best bid,
+  never under the entry less `PK_EG_KG_EXIT_MAX_LOSS`, retried for
+  `PK_EG_KG_EXIT_RETRY_MS` while the shares are not credited yet; what stays
+  unsold is held to settlement. Journal: `kg_live_exit_sent`, `kg_live_exit`
+  (`slip` = live exit average − paper exit average on the same fill).
+
+`PK_EG_KG_ASSETS` limits the coins the rule trades. `PK_EG_KG_TRADE_USD`
+caps a trade (both legs when hedged), `PK_EG_KG_MAX_OPEN_COST_USD` the open
+cost, `PK_EG_KG_DAY_LOSS_USD` the day's realized loss. `pk-endgame --env FILE
+check-kg` checks the wallet without sending an order; `go-live-epoch7.sh` is
+the epoch 7 switch on the Dublin VM.
+
 
 ## Simulated order path (`PK_EG_EXEC=sim`, epoch 5, Dublin)
 
