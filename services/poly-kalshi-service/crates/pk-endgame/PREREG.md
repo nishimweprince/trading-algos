@@ -378,6 +378,30 @@ per coin-window:
 - These parameters are frozen for the read. Passing it allows a
   pre-registration of a live trial, nothing more.
 
+## Epoch 7 amendment: spot-lead LIVE (owner-directed, 2026-12-06, before the SL-1 read)
+
+The owner put the spot-lead rule live before SL-1's 300-fill read (90 settled
+then: 5 s exit +1.88¢/share t 2.35; BTC/ETH/SOL/XRP +3.75¢ t 3.66, others
+negative), beside the live Kalshi-lead rule, knowing paper fills ran ~6×
+optimistic for kg (6% live vs ~40% paper).
+
+**Rule.** SL-1's decision, unchanged (the move on `PK_EG_SL_VENUES`, default
+Binance then Kraken then Coinbase), plus a real FAK at the same limit:
+`floor2($5 / limit)` shares (≥ 5), all seven coins, never hedged, sold into the
+bids 5 s after the fill like the kg rule (3 ticks under the bid, floor entry −
+10¢, retried 10 s; what is left is held). Kraken joins as a third spot venue
+(its move journaled on every decision; the trigger venue order unchanged).
+
+**Caps, its own.** $5 a trade (`PK_EG_SL_TRADE_USD`), $25 open
+(`PK_EG_SL_MAX_OPEN_COST_USD`), −$10 a UTC day (`PK_EG_SL_DAY_LOSS_USD`, stops
+the spot lead only). Polymarket order errors (3 in a row) stop both rules
+(sticky, `ACK` clears).
+
+**Read, once, at 150 settled live sl trades.** P&L > 0 with window-clustered
+t ≥ 2, and mean exit slip ≥ −1¢/share. Reported beside it: the live fill rate
+against the paper twin's on the same decisions. SL-1 continues on the paper
+twins. Failing the read, or two −$10 days in a row, ends it.
+
 ## The weekly re-fit
 
 `eg_refit.py` fits the sd multiplier per seconds-left band from the latest

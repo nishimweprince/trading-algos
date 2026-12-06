@@ -262,7 +262,7 @@ struct KBook {
     last_ns: i64,
     /// Spot when this book last changed: each venue's mid (0 = not fresh) and
     /// the model's price (the spot-lead shadow's anchor).
-    spot_at: [f64; 2],
+    spot_at: [f64; NV],
     spot_model_at: f64,
 }
 
@@ -307,7 +307,9 @@ impl Spot {
 }
 
 /// Spot venues, in order of preference for the adjusted model.
-pub const SPOT_VENUES: [&str; 2] = ["cb", "bn"];
+pub const SPOT_VENUES: [&str; NV] = ["cb", "bn", "kr"];
+/// The number of spot venues: Coinbase, Binance, Kraken.
+pub const NV: usize = 3;
 
 /// A coin's quote counts as fresh for this long after its last frame.
 const SPOT_FRESH_NS: i64 = 3 * NS;
@@ -390,6 +392,12 @@ pub struct Persisted {
     /// day; an order error stays until cleared by hand).
     #[serde(default)]
     pub kg_halt: Option<kgap::KgHalt>,
+    /// Live spot lead: its own settled P&L per UTC day and day-loss halt
+    /// (Polymarket order errors halt both rules, through `kg_halt`).
+    #[serde(default)]
+    pub sl_realized: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub sl_halt: Option<kgap::KgHalt>,
 }
 
 pub struct Engine {
@@ -408,13 +416,13 @@ pub struct Engine {
     /// The newest frame on the Kalshi socket (any market): the feed is alive.
     k_last_frame_ns: i64,
     /// `spot[asset][venue]`, venues as [`SPOT_VENUES`].
-    spot: Vec<[Spot; 2]>,
+    spot: Vec<[Spot; NV]>,
     /// Per asset: Coinbase mid ÷ Binance mid (EWMA), so a Binance fallback stays on Coinbase's level.
-    basis: Vec<Option<f64>>,
+    basis: Vec<[Option<f64>; NV]>,
     /// Per asset: the venue behind the newest model price.
     price_src: Vec<&'static str>,
     /// Newest frame from each spot venue, any coin (is the socket alive?).
-    venue_last_ns: [i64; 2],
+    venue_last_ns: [i64; NV],
     pending: Vec<Order>,
     kg_pending: Vec<kgap::KgOrder>,
     /// Live Kalshi lead: orders sent, awaiting their result.
@@ -517,10 +525,10 @@ impl Engine {
             poly_last_frame_ns: 0,
             breach_noted: None,
             k_last_frame_ns: 0,
-            spot: (0..n).map(|_| [Spot::default(), Spot::default()]).collect(),
-            basis: vec![None; n],
+            spot: (0..n).map(|_| std::array::from_fn(|_| Spot::default())).collect(),
+            basis: vec![[None; NV]; n],
             price_src: vec![""; n],
-            venue_last_ns: [0; 2],
+            venue_last_ns: [0; NV],
             pending: Vec::new(),
             kg_pending: Vec::new(),
             kg_inflight: HashMap::new(),
@@ -753,7 +761,7 @@ impl Engine {
         let m = f.msg.as_ref()?;
         let ticker = m.market_ticker.as_ref().map(|t| t.as_str())?;
         let (asset, _) = *self.kowner.get(ticker)?;
-        let spot_at: [f64; 2] = std::array::from_fn(|j| {
+        let spot_at: [f64; NV] = std::array::from_fn(|j| {
             let s = &self.spot[asset][j];
             if s.last_ns > 0 && t_ns - s.last_ns <= SPOT_FRESH_NS { s.mid } else { 0.0 }
         });
@@ -823,8 +831,37 @@ impl Engine {
             _ => return None,
         };
         let (Some(b), Some(a)) = (bid, ask) else { return None };
-        let i = self.asset_index(&asset)?;
         let j = SPOT_VENUES.iter().position(|x| *x == venue)?;
+        self.apply_spot(&asset, j, b, a, t_ns)
+    }
+
+    /// A spot frame of any venue: Coinbase and Binance carry one coin a
+    /// frame; a Kraken v2 `ticker` frame (`venue` "kr") carries a `data`
+    /// list, one entry a symbol ("BTC/USD"). Returns the assets it moved.
+    pub fn on_spot_frames(&mut self, venue: &str, text: &str, t_ns: i64) -> Vec<usize> {
+        if venue != "kr" {
+            return self.on_spot_frame(venue, text, t_ns).into_iter().collect();
+        }
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return Vec::new() };
+        if v.get("channel").and_then(Value::as_str) != Some("ticker") {
+            return Vec::new();
+        }
+        let j = SPOT_VENUES.iter().position(|x| *x == "kr").unwrap_or(2);
+        let mut out = Vec::new();
+        for d in v.get("data").and_then(Value::as_array).into_iter().flatten() {
+            let asset = d.get("symbol").and_then(Value::as_str).and_then(|s| s.split('/').next()).unwrap_or_default();
+            let (Some(b), Some(a)) = (d.get("bid").and_then(Value::as_f64), d.get("ask").and_then(Value::as_f64)) else { continue };
+            if let Some(i) = self.apply_spot(asset, j, b, a, t_ns) {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// One venue's best bid/ask for `asset`: its mid, the basis to Coinbase,
+    /// and the model's price for this second. Returns the asset's index.
+    fn apply_spot(&mut self, asset: &str, j: usize, b: f64, a: f64, t_ns: i64) -> Option<usize> {
+        let i = self.asset_index(asset)?;
         if !(a >= b && b > 0.0) {
             return None;
         }
@@ -832,10 +869,15 @@ impl Engine {
         self.venue_last_ns[j] = self.venue_last_ns[j].max(t_ns);
         self.counters.spot_frames += 1;
         let fresh = |s: &Spot| s.last_ns > 0 && t_ns - s.last_ns <= SPOT_FRESH_NS;
-        let (cb, bn) = (&self.spot[i][0], &self.spot[i][1]);
-        if fresh(cb) && fresh(bn) {
-            let r = cb.mid / bn.mid;
-            self.basis[i] = Some(self.basis[i].map_or(r, |x| x + 0.01 * (r - x)));
+        // Each venue's ratio to Coinbase, when both are fresh.
+        let cb = self.spot[i][0].mid;
+        if fresh(&self.spot[i][0]) {
+            for k in 1..NV {
+                if fresh(&self.spot[i][k]) {
+                    let r = cb / self.spot[i][k].mid;
+                    self.basis[i][k] = Some(self.basis[i][k].map_or(r, |x| x + 0.01 * (r - x)));
+                }
+            }
         }
         let (px, src) = self.spot_price(i, t_ns)?;
         self.price_src[i] = src;
@@ -848,16 +890,15 @@ impl Engine {
     /// fresh, else Binance's × the basis when fresh, else the newer of the two
     /// quotes carried (≤ 60 s, its venue still sending frames).
     fn spot_price(&self, i: usize, t_ns: i64) -> Option<(f64, &'static str)> {
-        let (cb, bn) = (&self.spot[i][0], &self.spot[i][1]);
-        let scaled = |s: &Spot, j: usize| if j == 0 { s.mid } else { s.mid * self.basis[i].unwrap_or(1.0) };
+        let scaled = |s: &Spot, j: usize| if j == 0 { s.mid } else { s.mid * self.basis[i][j].unwrap_or(1.0) };
         let fresh = |s: &Spot| s.last_ns > 0 && t_ns - s.last_ns <= SPOT_FRESH_NS;
-        if fresh(cb) {
-            return Some((cb.mid, "cb"));
+        // Coinbase, else Binance, else Kraken (each scaled to Coinbase).
+        for j in 0..NV {
+            if fresh(&self.spot[i][j]) {
+                return Some((scaled(&self.spot[i][j], j), SPOT_VENUES[j]));
+            }
         }
-        if fresh(bn) {
-            return Some((scaled(bn, 1), "bn"));
-        }
-        let j = if cb.last_ns >= bn.last_ns { 0 } else { 1 };
+        let j = (0..NV).max_by_key(|&j| self.spot[i][j].last_ns).unwrap_or(0);
         let s = &self.spot[i][j];
         let alive = t_ns - self.venue_last_ns[j] <= SPOT_FRESH_NS;
         (s.last_ns > 0 && alive && t_ns - s.last_ns <= SPOT_CARRY_NS).then(|| (scaled(s, j), SPOT_VENUES[j]))
@@ -888,7 +929,8 @@ impl Engine {
             }
         }
         m.insert("src".into(), self.price_src[i].into());
-        m.insert("basis".into(), self.basis[i].map(r6).unwrap_or(Value::Null));
+        m.insert("basis".into(), self.basis[i][1].map(r6).unwrap_or(Value::Null));
+        m.insert("basis_kr".into(), self.basis[i][2].map(r6).unwrap_or(Value::Null));
         Value::Object(m)
     }
 
@@ -982,6 +1024,10 @@ impl Engine {
             self.kg_pm_errors = 0;
             self.dirty = true;
             self.record(t_ns, "kg_ack", json!({"day": h.day, "reason": h.reason, "sticky": h.sticky, "epoch": self.cfg.epoch}));
+        }
+        if let Some(h) = self.p.sl_halt.take() {
+            self.dirty = true;
+            self.record(t_ns, "sl_ack", json!({"day": h.day, "reason": h.reason, "epoch": self.cfg.epoch}));
         }
     }
 
@@ -1705,6 +1751,15 @@ impl Engine {
                        "assets": self.cfg.kg.assets, "trade_usd": self.cfg.kg.trade_usd,
                        "max_open_usd": self.cfg.kg.max_open_cost_usd, "day_loss_usd": self.cfg.kg.day_loss_usd,
                        "exit_ticks": self.cfg.kg.exit_ticks, "exit_max_loss": self.cfg.kg.exit_max_loss},
+            "sl_live": self.cfg.kg.live && self.cfg.kg.sl_live,
+            "sl_halt": self.p.sl_halt.as_ref().map(|h| json!({"day": h.day, "reason": h.reason})),
+            "sl_halted": self.cfg.kg.live && self.cfg.kg.sl_live && self.sl_halted(t_ns),
+            "sl_day_pnl": r4(self.p.sl_realized.get(&today).copied().unwrap_or(0.0)),
+            "sl_open_cost": r4(self.sl_open_cost()),
+            "sl_cfg": {"trade_usd": self.cfg.kg.sl_trade_usd, "max_open_usd": self.cfg.kg.sl_max_open_cost_usd,
+                       "day_loss_usd": self.cfg.kg.sl_day_loss_usd, "assets": self.cfg.kg.sl_assets,
+                       "venues": self.cfg.kg.sl_venues.iter().map(|&j| SPOT_VENUES[j]).collect::<Vec<_>>(),
+                       "min_shift": self.cfg.kg.sl_min_shift, "exit_ms": self.cfg.kg.exit_ms},
             "open_cost": r4(self.open_cost()),
             "halted": self.halted(t_ns), "killed": self.killed,
             "windows": self.windows.len(),
@@ -2147,7 +2202,7 @@ mod tests {
         assert_eq!(e.series[0].last().unwrap().1, 100.0);
         assert_eq!(e.price_src[0], "cb");
         e.on_spot_frame("bn", &bn(100.1), t0 + 2);
-        let basis = e.basis[0].unwrap();
+        let basis = e.basis[0][1].unwrap();
         assert!((basis - 100.0 / 100.1).abs() < 1e-9);
         // Coinbase goes quiet for 4 s: Binance at 100.2 reads as 100.2 × basis.
         let t1 = t0 + 4 * NS + 3;
@@ -2219,6 +2274,131 @@ mod tests {
         e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), now);
         let _ = e.take_records();
         (e, now)
+    }
+
+    const SL_LIVE_KV: [(&str, &str); 9] = [
+        ("PK_EG_KG_LIVE", "yes"), ("PK_EG_KG_LIVE_CONFIRM", "yes"), ("POLY_PRIVATE_KEY", "0xabc"), ("POLY_FUNDER", "0xdef"),
+        ("POLY_SIGNATURE_TYPE", "3"), ("PK_EG_KG_HEDGE", "no"), ("PK_EG_KG_LIVE_EXIT", "yes"), ("PK_EG_KG_EXIT_MS", "5000"),
+        ("PK_EG_SL_LIVE", "yes"),
+    ];
+
+    /// The live spot-lead engine, its decision fired (Binance +15 bp): (engine, decision ns, the live entry).
+    fn sl_live_fired(extra: &[(&str, &str)]) -> (Engine, i64, Action) {
+        let mut kv = SL_LIVE_KV.to_vec();
+        kv.extend_from_slice(extra);
+        let (mut e, now) = sl_engine(&kv);
+        let t = now + 200_000_000;
+        e.on_spot_frame("bn", &bn(100.15), t);
+        e.evaluate_sl(0, t);
+        let acts = e.take_kg_actions();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        (e, t, acts[0].clone())
+    }
+
+    #[test]
+    fn live_spot_lead_sends_beside_its_paper_twin_and_books_apart_from_kg() {
+        let (mut e, t, act) = sl_live_fired(&[]);
+        let Action::KgEnter { id, limit, shares, .. } = act else { panic!("{act:?}") };
+        assert_eq!(shares, floor_to_2(5.0 / limit), "$5 a trade");
+        assert!(e.kg_pending.iter().any(|o| format!("{o:?}").contains("variant: \"sl\"")), "the paper twin");
+        assert!((e.sl_open_cost() - limit * shares).abs() < 1e-9);
+        assert_eq!(e.kg_open_cost(), 0.0, "kg's cap is its own");
+        let d = &kinds(&e.take_records(), "sl_decision")[0];
+        assert_eq!(d["live"]["sent"], true);
+        // The fill: an sl record with mode live, never a kg one.
+        e.on_kg_live(id, LiveResult { shares, usd: shares * 0.53, ..Default::default() }, t + 300_000_000);
+        let recs = e.take_records();
+        let f = &kinds(&recs, "sl_fill")[0];
+        assert_eq!((f["mode"].as_str(), f["variant"].as_str()), (Some("live"), Some("slL")));
+        assert!(kinds(&recs, "kg_fill").is_empty());
+        // Sold at 5 s, at a loss: booked to the spot lead's day, not kg's.
+        e.fills_due(t + 300_000_000 + 5 * NS);
+        let acts = e.take_kg_actions();
+        let Action::KgExit { id: xid, .. } = acts.iter().find(|a| matches!(a, Action::KgExit { .. })).cloned().expect("an exit") else {
+            unreachable!()
+        };
+        assert_eq!(xid, id);
+        assert_eq!(kinds(&e.take_records(), "sl_live_exit_sent").len(), 1);
+        e.on_kg_exit(id, LiveResult { shares, usd: shares * 0.45, tries: 1, ..Default::default() }, t + 6 * NS);
+        assert_eq!(kinds(&e.take_records(), "sl_live_exit").len(), 1);
+        assert!(e.p.sl_realized.values().sum::<f64>() < 0.0);
+        assert!(e.p.kg_realized.is_empty());
+        assert!(e.sl_open_cost().abs() < 1e-9);
+        e.on_resolved("BTC", OPEN, "no", Some("no"), (OPEN + WINDOW_S + 60) * NS);
+        let recs = e.take_records();
+        assert!(kinds(&recs, "sl_settle").iter().any(|s| s["live"] == true && s["variant"] == "slL"));
+    }
+
+    fn floor_to_2(x: f64) -> f64 {
+        ((x * 100.0) + 1e-9).floor() / 100.0
+    }
+
+    #[test]
+    fn the_spot_lead_day_loss_stops_it_alone_and_an_order_error_halt_stops_both() {
+        let (mut e, t, act) = sl_live_fired(&[("PK_EG_SL_DAY_LOSS_USD", "0.1")]);
+        let Action::KgEnter { id, shares, .. } = act else { panic!() };
+        e.on_kg_live(id, LiveResult { shares, usd: shares * 0.53, ..Default::default() }, t + 300_000_000);
+        e.fills_due(t + 300_000_000 + 5 * NS);
+        let _ = e.take_kg_actions();
+        e.on_kg_exit(id, LiveResult { shares, usd: shares * 0.40, tries: 1, ..Default::default() }, t + 6 * NS);
+        assert!(e.sl_halted(t + 7 * NS) && !e.kg_halted(t + 7 * NS), "its own day loss");
+        assert!(kinds(&e.take_records(), "sl_halt").len() == 1);
+        // The next UTC day it trades again; ACK clears it now.
+        assert!(!e.sl_halted(t + 2 * 86_400 * NS));
+        e.ack(t + 7 * NS);
+        assert!(!e.sl_halted(t + 7 * NS));
+        // A kg day loss leaves it trading; an order-error (sticky) halt stops both.
+        e.kg_halt("day loss".into(), false, t + 8 * NS);
+        assert!(e.kg_halted(t + 8 * NS) && !e.sl_halted(t + 8 * NS));
+        e.p.kg_halt = None;
+        e.kg_halt("polymarket: 3 errors in a row".into(), true, t + 9 * NS);
+        assert!(e.kg_halted(t + 9 * NS) && e.sl_halted(t + 9 * NS));
+    }
+
+    #[test]
+    fn the_spot_lead_live_caps_its_open_cost() {
+        let (e, _, _) = sl_live_fired(&[("PK_EG_SL_MAX_OPEN_COST_USD", "5")]);
+        assert!(e.sl_open_cost() <= 5.0 + 1e-9);
+        // A second coin-window would not fit under $5 with one order in flight.
+        let (mut e2, now) = sl_engine(&[&SL_LIVE_KV[..], &[("PK_EG_SL_MAX_OPEN_COST_USD", "5"), ("PK_EG_SL_TRADE_USD", "5")]].concat());
+        e2.kg_inflight = e.kg_inflight.clone();
+        e2.on_spot_frame("bn", &bn(100.15), now + 200_000_000);
+        e2.evaluate_sl(0, now + 200_000_000);
+        assert!(e2.take_kg_actions().is_empty());
+        assert_eq!(kinds(&e2.take_records(), "sl_decision")[0]["live"]["why"], "max_open_cost");
+    }
+
+    #[test]
+    fn kraken_ticker_frames_move_every_coin_they_carry_and_back_up_the_price() {
+        let mut e = Engine::new(cfg_with(&[("PK_EG_ASSETS", "BTC,ETH")]), Persisted::default());
+        let t0 = (OPEN + 100) * NS;
+        let kr = r#"{"channel":"ticker","type":"update","data":[{"symbol":"BTC/USD","bid":100.09,"ask":100.11},{"symbol":"ETH/USD","bid":9.99,"ask":10.01}]}"#;
+        assert_eq!(e.on_spot_frames("kr", kr, t0), vec![0, 1]);
+        assert!((e.spot[0][2].mid - 100.1).abs() < 1e-9 && (e.spot[1][2].mid - 10.0).abs() < 1e-9);
+        assert!(e.on_spot_frames("kr", r#"{"channel":"heartbeat"}"#, t0).is_empty());
+        // With Coinbase fresh, the basis learns Coinbase / Kraken; Coinbase sets the price.
+        e.on_spot_frame("cb", &cb(100.0), t0 + 1);
+        e.on_spot_frames("kr", kr, t0 + 2);
+        assert!((e.basis[0][2].unwrap() - 100.0 / 100.1).abs() < 1e-9);
+        assert_eq!(e.spot_price(0, t0 + 3).unwrap().1, "cb");
+        // Coinbase quiet (> 3 s), Kraken still printing: Kraken × the basis.
+        let t1 = t0 + 5 * NS;
+        e.on_spot_frames("kr", kr, t1);
+        let (px, src) = e.spot_price(0, t1).unwrap();
+        assert_eq!(src, "kr");
+        assert!((px - 100.1 * 100.0 / 100.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_spot_lead_measures_on_the_configured_venue_and_journals_every_move() {
+        let (mut e, now) = sl_engine(&[("PK_EG_SL_VENUES", "cb,bn")]);
+        let t = now + 200_000_000;
+        e.on_spot_frame("cb", &cb(100.15), t);
+        e.on_spot_frame("bn", &bn(100.15), t);
+        e.evaluate_sl(0, t);
+        let d = &kinds(&e.take_records(), "sl_decision")[0];
+        assert_eq!(d["venue"], "cb");
+        assert!(d["moves"]["cb"]["bp"].as_f64().unwrap() > 14.0 && d["moves"]["bn"]["bp"].as_f64().unwrap() > 14.0);
     }
 
     fn sl_gate(e: &Engine) -> Option<&'static str> {

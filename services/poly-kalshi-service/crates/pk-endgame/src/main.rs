@@ -329,7 +329,7 @@ impl App {
                             if text.contains("pk_reconnect") {
                                 e.on_feed_event(venue, "reconnect", &text, t);
                             } else {
-                                s_touched.extend(e.on_spot_frame(venue, &text, t));
+                                s_touched.extend(e.on_spot_frames(venue, &text, t));
                             }
                         }
                         _ => {}
@@ -342,7 +342,11 @@ impl App {
                 for &i in &touched {
                     e.evaluate_kg(i, t, "book");
                 }
-                // Live Kalshi-lead orders first: they are the latency-sensitive ones.
+                // The spot lead on every spot-moved coin (live orders, when on, go out with kg's).
+                for &i in &s_touched {
+                    e.evaluate_sl(i, t);
+                }
+                // Live orders first: they are the latency-sensitive ones.
                 let kg = e.take_kg_actions();
                 if !kg.is_empty() {
                     drop(e);
@@ -351,10 +355,6 @@ impl App {
                 }
                 e.finish_kg();
                 let mut acts = Vec::new();
-                // The spot-lead shadow (paper): on every spot-moved coin.
-                for &i in &s_touched {
-                    e.evaluate_sl(i, t);
-                }
                 acts.extend(s_touched.difference(&touched).filter_map(|&i| e.evaluate_now(i, t, "spot")));
                 acts.extend(touched.into_iter().filter_map(|i| e.evaluate_now(i, t, "book")));
                 acts
@@ -827,7 +827,17 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
              cfg.assets.iter().map(|a| format!("{a}-USD")).collect::<std::collections::BTreeSet<_>>()),
             ("bn", cfg.binance_ws_url.clone(), FeedKind::Binance { futures: false },
              cfg.assets.iter().map(|a| format!("{}usdt@bookTicker", a.to_lowercase())).collect()),
+            // Kraken v2 ticker (bbo), public: no keys. Coins it does not list are skipped.
+            ("kr", cfg.kraken_ws_url.clone(), FeedKind::Kraken,
+             if cfg.kraken {
+                 cfg.assets.iter().filter_map(|a| pk_feeds::ws::kraken_symbol(a).map(str::to_owned)).collect()
+             } else {
+                 std::collections::BTreeSet::new()
+             }),
         ] {
+            if ids.is_empty() {
+                continue;
+            }
             let tx = ftx.clone();
             let h = spawn_feed(
                 url,
@@ -839,7 +849,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             h.set_wanted(ids);
             spot_feeds.push(h);
         }
-        tracing::info!("spot feeds on (the model's price)");
+        tracing::info!(kraken = cfg.kraken, "spot feeds on (the model's price)");
     }
     *app.spot.lock() = spot_feeds;
     // Kalshi order books (read-only), when a key is configured.
