@@ -351,6 +351,10 @@ impl App {
                 }
                 e.finish_kg();
                 let mut acts = Vec::new();
+                // The spot-lead shadow (paper): on every spot-moved coin.
+                for &i in &s_touched {
+                    e.evaluate_sl(i, t);
+                }
                 acts.extend(s_touched.difference(&touched).filter_map(|&i| e.evaluate_now(i, t, "spot")));
                 acts.extend(touched.into_iter().filter_map(|i| e.evaluate_now(i, t, "book")));
                 acts

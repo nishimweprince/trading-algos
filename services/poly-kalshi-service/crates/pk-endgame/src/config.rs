@@ -239,6 +239,16 @@ pub struct KgConfig {
     /// `DirectSigner` (~0.1 ms) for tokens that pass its parity check at
     /// warm-up; `sdk` (the default): the SDK's builder (~2 ms warm).
     pub direct_sign: bool,
+    /// The spot-lead shadow (paper only; `PK_EG_SL`, on with the kg rule):
+    /// Kalshi's mid moved by the model's delta for the spot move since that
+    /// Kalshi update. Fires when |that shift| ≥ `sl_min_shift`, the Kalshi
+    /// anchor is ≤ `sl_max_ref_age_ms` old and the spot quote ≤
+    /// `sl_max_spot_age_ms`; coins `sl_assets` (none = every feed coin).
+    pub sl_on: bool,
+    pub sl_min_shift: f64,
+    pub sl_max_ref_age_ms: i64,
+    pub sl_max_spot_age_ms: i64,
+    pub sl_assets: Option<Vec<String>>,
     /// `PK_EG_KG_SEND=fast`: live entries go out on pk-exec's `FastSender`
     /// (warm HTTP/1.1 connections, the request built in full and written on
     /// the calling thread); `h2` (the default): the shared HTTP/2 client.
@@ -370,6 +380,14 @@ impl Config {
                     .get("PK_EG_KG_ASSETS")
                     .map(|v| v.split(',').map(|a| a.trim().to_uppercase()).filter(|a| !a.is_empty()).collect::<Vec<_>>())
                     .filter(|v| !v.is_empty()),
+                sl_on: !matches!(e.or("PK_EG_SL", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
+                sl_min_shift: e.num("PK_EG_SL_MIN_SHIFT", 0.02)?,
+                sl_max_ref_age_ms: e.int("PK_EG_SL_MAX_REF_AGE_MS", 5_000)?,
+                sl_max_spot_age_ms: e.int("PK_EG_SL_MAX_SPOT_AGE_MS", 1_000)?,
+                sl_assets: e
+                    .get("PK_EG_SL_ASSETS")
+                    .map(|v| v.split(',').map(|a| a.trim().to_uppercase()).filter(|a| !a.is_empty()).collect::<Vec<_>>())
+                    .filter(|v| !v.is_empty()),
             },
             study: StudyConfig {
                 on: !matches!(e.or("PK_EG_STUDY", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
@@ -445,6 +463,11 @@ impl Config {
         anyhow::ensure!(c.max_edge > c.min_edge, "PK_EG_MAX_EDGE must be above PK_EG_MIN_EDGE");
         if c.kg.on {
             anyhow::ensure!(c.kalshi_key_id.is_some() && c.kalshi_key_path.is_some(), "PK_EG_KG=yes needs a Kalshi key (or set it to no)");
+            anyhow::ensure!(0.0 < c.kg.sl_min_shift && c.kg.sl_min_shift <= 0.5, "PK_EG_SL_MIN_SHIFT must be in (0, 0.5]");
+            anyhow::ensure!(
+                (1..=60_000).contains(&c.kg.sl_max_ref_age_ms) && (1..=60_000).contains(&c.kg.sl_max_spot_age_ms),
+                "PK_EG_SL_MAX_REF_AGE_MS and PK_EG_SL_MAX_SPOT_AGE_MS must be in 1..=60000"
+            );
             anyhow::ensure!(0.0 < c.kg.min_edge && c.kg.min_edge < c.kg.max_edge, "need 0 < PK_EG_KG_MIN_EDGE < PK_EG_KG_MAX_EDGE");
             anyhow::ensure!(0.0 < c.kg.min_px && c.kg.min_px < c.kg.max_px && c.kg.max_px < 1.0, "need 0 < KG_MIN_PX < KG_MAX_PX < 1");
             anyhow::ensure!(c.kg.exit_ms > 0 && c.kg.shares >= 5.0, "PK_EG_KG_EXIT_MS > 0 and PK_EG_KG_SHARES ≥ 5");
@@ -581,6 +604,26 @@ mod tests {
         let mut bad = key.to_vec();
         bad.push(("PK_EG_KG_MIN_EDGE", "0.2"));
         assert!(Config::from_vars(vars(&bad)).is_err());
+    }
+
+    #[test]
+    fn the_spot_lead_shadow_is_on_with_kg_and_reads_its_gates() {
+        let key = [("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"), ("PK_EG_KG", "yes")];
+        let c = Config::from_vars(vars(&key)).unwrap();
+        assert!(c.kg.sl_on);
+        assert_eq!((c.kg.sl_min_shift, c.kg.sl_max_ref_age_ms, c.kg.sl_max_spot_age_ms), (0.02, 5_000, 1_000));
+        assert_eq!(c.kg.sl_assets, None);
+        let mut v = key.to_vec();
+        v.extend([("PK_EG_SL", "no"), ("PK_EG_SL_ASSETS", "btc, eth"), ("PK_EG_SL_MIN_SHIFT", "0.03")]);
+        let c = Config::from_vars(vars(&v)).unwrap();
+        assert!(!c.kg.sl_on);
+        assert_eq!(c.kg.sl_assets.as_deref(), Some(&["BTC".to_owned(), "ETH".to_owned()][..]));
+        assert_eq!(c.kg.sl_min_shift, 0.03);
+        for bad in [("PK_EG_SL_MIN_SHIFT", "0"), ("PK_EG_SL_MIN_SHIFT", "0.6"), ("PK_EG_SL_MAX_REF_AGE_MS", "0")] {
+            let mut v = key.to_vec();
+            v.push(bad);
+            assert!(Config::from_vars(vars(&v)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

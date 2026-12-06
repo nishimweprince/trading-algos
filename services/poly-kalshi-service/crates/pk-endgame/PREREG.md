@@ -347,6 +347,37 @@ journaled with `held_after`, so the read can be recomputed either way.
 **Not allowed before the read:** changing the exit delay, ticks, floor or
 retry, the coins, the size rule or the caps, or excluding hours.
 
+## SL-1: the spot-lead shadow (registered 2026-12-06, before deployment; paper only)
+
+**Why.** Live epoch-7 Kalshi-lead entries mostly miss ("no match"): by the
+time Kalshi's update reaches Dublin and our FAK lands, Polymarket's makers
+have pulled the stale ask. Both venues' makers reprice off spot, so spot is
+the upstream signal.
+
+**Rule (`sl`, never live, outside the open-cost cap and the epoch 7 read).**
+On every spot frame, from 60 s after the open to 60 s before the close, once
+per coin-window:
+- anchor: the window's Kalshi book when it last changed (≤ 5 s ago,
+  `PK_EG_SL_MAX_REF_AGE_MS=5000`), its mid, and the spot mids then;
+- move: ln(now / anchor) on Binance (bookTicker) when fresh then and now,
+  else Coinbase; the quote now ≤ 1 s old (`PK_EG_SL_MAX_SPOT_AGE_MS=1000`);
+- shift = p_up(s_ref·e^move) − p_up(s_ref) from the endgame model (its σ,
+  strike and sd floor); fires only with |shift| ≥ 0.02 (`PK_EG_SL_MIN_SHIFT`);
+- fair = clamp(Kalshi mid + shift); buy the side whose ask is 5–15¢ under
+  fair after the fee (the kg edges and price range), 10 shares flat, a limit
+  as the kg rule's; paper fill at the kg arrival; exits at 1, 2, 5 and 10 s
+  and holding to settlement, as the kg rule's (`sl_*` records).
+
+**Read, once, at 300 settled sl fills.**
+- Primary: the 5 s exit's P&L > 0 with window-clustered t ≥ 2.
+- Secondary (reported, not gating): its fill rate against the kg rule's
+  (paper and live) over the same period; the share of sl decisions that came
+  before a kg decision on the same coin-window and side, and by how long;
+  per-share P&L against kg's 5 s paper exit; how far Kalshi's mid and the
+  side's ask had followed the shift at 1, 2, 5 and 10 s.
+- These parameters are frozen for the read. Passing it allows a
+  pre-registration of a live trial, nothing more.
+
 ## The weekly re-fit
 
 `eg_refit.py` fits the sd multiplier per seconds-left band from the latest

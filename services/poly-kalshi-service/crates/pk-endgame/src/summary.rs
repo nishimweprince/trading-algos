@@ -55,6 +55,12 @@ pub struct Summary {
     kg_shadow_fills: u64,
     kg_shadow_no_fills: u64,
     kg_shadow_settles: Vec<Value>,
+    /// The spot-lead shadow: decisions, fills, settlements, and exits by id.
+    sl_decisions: Vec<Value>,
+    sl_fills: u64,
+    sl_no_fills: u64,
+    sl_settles: Vec<Value>,
+    sl_exits: HashMap<u64, Vec<Value>>,
     /// Live Kalshi lead: hedges sent / skipped, contracts wanted / got, errors, the last halt.
     kg_hedge_sent: u64,
     kg_hedge_skipped: BTreeMap<String, u64>,
@@ -355,6 +361,11 @@ impl Summary {
             "kg_shadow_fill" if mine => self.kg_shadow_fills += 1,
             "kg_shadow_no_fill" if mine => self.kg_shadow_no_fills += 1,
             "kg_shadow_settle" if mine => self.kg_shadow_settles.push(r.clone()),
+            "sl_decision" if mine => self.sl_decisions.push(r.clone()),
+            "sl_fill" if mine => self.sl_fills += 1,
+            "sl_no_fill" if mine => self.sl_no_fills += 1,
+            "sl_exit" if mine => self.sl_exits.entry(id).or_default().push(r.clone()),
+            "sl_settle" if mine => self.sl_settles.push(r.clone()),
             "eg_shadow_decision" | "eg_shadow_fill" | "eg_shadow_no_fill" | "eg_shadow_settle" if mine => {
                 let rule = r.get("rule").and_then(Value::as_str).unwrap_or("?").to_owned();
                 let t = self.shadows.entry(rule).or_default();
@@ -515,6 +526,101 @@ impl Summary {
 
     /// The Kalshi-lead rule: counts, then the traded exit, holding and each
     /// probe delay as net ¢/share over the same settled fills, clustered by window.
+    /// The spot-lead shadow: counts, the exits and holding (net ¢/share,
+    /// clustered by window), how often it decided before the kg rule on the
+    /// same window and side (and by how much), how far Kalshi's mid and the
+    /// side's ask had followed the spot move at each exit delay (median share
+    /// of the shift), and why windows did not fire.
+    fn sl_table(&self, now_s: i64) -> Value {
+        let key = |s: &Value| (s["asset"].as_str().unwrap_or_default().to_owned(), i(s, "open"));
+        let rows_by = |pnl: &dyn Fn(&Value) -> f64| -> Vec<Row> {
+            self.sl_settles
+                .iter()
+                .map(|s| Row { key: key(s), shares: f(s, "shares"), pnl: pnl(s) })
+                .filter(|r| r.pnl.is_finite() && r.shares > 0.0)
+                .collect()
+        };
+        let mut rows = Vec::new();
+        let mut hold = clustered(&rows_by(&|s| f(s, "hold_pnl")));
+        hold["label"] = "hold".into();
+        rows.push(hold);
+        let mut delays: Vec<i64> = self
+            .sl_settles
+            .iter()
+            .filter_map(|s| s["exits"].as_object())
+            .flat_map(|m| m.keys().filter_map(|k| k.parse::<i64>().ok()).collect::<Vec<_>>())
+            .collect();
+        delays.sort_unstable();
+        delays.dedup();
+        for d in &delays {
+            let k = d.to_string();
+            let mut v = clustered(&rows_by(&|s| s["exits"][&k]["pnl"].as_f64().unwrap_or(f64::NAN)));
+            v["label"] = format!("exit_{d}").into();
+            v["delay_ms"] = (*d).into();
+            rows.push(v);
+        }
+        // Before the kg rule: a kg decision on the same coin-window and side after this one.
+        let mut leads: Vec<f64> = Vec::new();
+        for d in &self.sl_decisions {
+            let later = self.kg_decisions.iter().find(|k| {
+                k["asset"] == d["asset"] && k["open"] == d["open"] && k["side"] == d["side"] && i(k, "t_ns") >= i(d, "t_ns")
+            });
+            if let Some(k) = later {
+                leads.push((i(k, "t_ns") - i(d, "t_ns")) as f64 / 1e6);
+            }
+        }
+        let med = |mut v: Vec<f64>| -> Value {
+            v.retain(|x| x.is_finite());
+            if v.is_empty() {
+                return Value::Null;
+            }
+            v.sort_by(f64::total_cmp);
+            round(v[v.len() / 2], 3)
+        };
+        // Follow-through at each delay: (Kalshi mid then − at the decision) / shift, and the side's ask likewise.
+        let dec: HashMap<i64, &Value> = self.sl_decisions.iter().map(|d| (i(d, "id"), d)).collect();
+        let mut follow = Vec::new();
+        let mut follow_delays: Vec<i64> = self.sl_exits.values().flatten().map(|x| i(x, "delay_ms")).collect();
+        follow_delays.sort_unstable();
+        follow_delays.dedup();
+        for dl in follow_delays {
+            let (mut kr, mut ar) = (Vec::new(), Vec::new());
+            for (id, xs) in &self.sl_exits {
+                let Some(d) = dec.get(&(*id as i64)) else { continue };
+                let shift = f(d, "shift");
+                let side_shift = if d["side"] == "up" { shift } else { -shift };
+                for x in xs.iter().filter(|x| i(x, "delay_ms") == dl) {
+                    if let Some(k) = x["follow"]["k_mid"].as_f64() {
+                        kr.push((k - f(d, "k_mid")) / shift);
+                    }
+                    if let Some(a) = x["follow"]["ask_side"].as_f64() {
+                        ar.push((a - f(d, "ask")) / side_shift);
+                    }
+                }
+            }
+            follow.push(json!({"delay_ms": dl, "n": kr.len().max(ar.len()), "kalshi": med(kr), "poly_ask": med(ar)}));
+        }
+        let today = now_s - now_s.rem_euclid(86_400);
+        let mut gates: BTreeMap<String, u64> = BTreeMap::new();
+        for c in self.closes.iter().filter(|c| i(c, "t_ns") / NS >= now_s - 86_400) {
+            *gates.entry(c["sl_gate"].as_str().unwrap_or("not reached").to_owned()).or_default() += 1;
+        }
+        let mut gates: Vec<(String, u64)> = gates.into_iter().collect();
+        gates.sort_by_key(|g| std::cmp::Reverse(g.1));
+        let tried = self.sl_fills + self.sl_no_fills;
+        json!({
+            "decisions": self.sl_decisions.len(),
+            "decisions_today": self.sl_decisions.iter().filter(|d| i(d, "t_ns") / NS >= today).count(),
+            "fills": self.sl_fills,
+            "fill_rate": if tried > 0 { round(self.sl_fills as f64 / tried as f64, 3) } else { Value::Null },
+            "settled": self.sl_settles.len(),
+            "rows": rows,
+            "before_kg": {"n": leads.len(), "median_lead_ms": med(leads)},
+            "follow": follow,
+            "gates_24h": gates.iter().map(|(g, c)| json!({"gate": g, "n": c})).collect::<Vec<_>>(),
+        })
+    }
+
     fn kg_table(&self, now_s: i64) -> Value {
         let key = |s: &Value| (s["asset"].as_str().unwrap_or_default().to_owned(), i(s, "open"));
         let rows_in = |set: &[&Value], pnl: &dyn Fn(&Value) -> f64| -> Vec<Row> {
@@ -898,6 +1004,7 @@ impl Summary {
             "halts": self.halts,
             "shadows": self.shadow_table(),
             "kg": self.kg_table(now_s),
+            "sl": self.sl_table(now_s),
             "kg_live": self.kg_live_view(),
             "sim": self.sim.view(),
             "study": self.study_table(),
@@ -1075,6 +1182,36 @@ mod tests {
         assert_eq!(l["settled"]["pnl"], -0.84);
         assert_eq!(l["read"]["have"], 1);
         assert_eq!(l["read"]["verdict"], "collecting");
+    }
+
+    #[test]
+    fn the_spot_lead_shadow_has_its_own_tally_lead_and_follow_through() {
+        let mut s = Summary { epoch: "7".into(), ..Summary::default() };
+        let e = |mut v: Value| {
+            v["epoch"] = "7".into();
+            v
+        };
+        s.ingest(&e(json!({"type": "sl_decision", "id": 5, "asset": "BTC", "open": 0, "side": "up", "shift": 0.10,
+                            "k_mid": 0.53, "ask": 0.53, "t_ns": NS})));
+        s.ingest(&e(json!({"type": "kg_decision", "id": 6, "asset": "BTC", "open": 0, "side": "up", "trigger": "kalshi",
+                            "t_ns": NS + 400_000_000})));
+        s.ingest(&e(json!({"type": "sl_fill", "id": 5, "t_ns": NS})));
+        s.ingest(&e(json!({"type": "sl_exit", "id": 5, "delay_ms": 1000, "follow": {"k_mid": 0.58, "ask_side": 0.61}, "t_ns": 2 * NS})));
+        s.ingest(&e(json!({"type": "sl_settle", "id": 5, "asset": "BTC", "open": 0, "shares": 10.0, "hold_pnl": 4.0,
+                            "exits": {"1000": {"pnl": 0.5}}, "variant": "sl", "t_ns": 3 * NS})));
+        let v = s.snapshot(json!({}), 4 * NS);
+        let sl = &v["sl"];
+        assert_eq!((sl["decisions"].as_u64(), sl["fills"].as_u64(), sl["settled"].as_u64()), (Some(1), Some(1), Some(1)));
+        assert_eq!(sl["before_kg"]["n"], 1);
+        assert_eq!(sl["before_kg"]["median_lead_ms"], 400.0);
+        let rows = sl["rows"].as_array().unwrap();
+        let by = |l: &str| rows.iter().find(|r| r["label"] == l).unwrap()["pnl"].as_f64().unwrap();
+        assert_eq!((by("hold"), by("exit_1000")), (4.0, 0.5));
+        // Kalshi followed half the shift by 1 s, Polymarket's ask 80%.
+        assert_eq!(sl["follow"][0]["kalshi"], 0.5);
+        assert_eq!(sl["follow"][0]["poly_ask"], 0.8);
+        // Nothing of it in the ask3 shadow's tallies.
+        assert_eq!(v["kg"]["shadow"]["settled"], 0);
     }
 
     #[test]

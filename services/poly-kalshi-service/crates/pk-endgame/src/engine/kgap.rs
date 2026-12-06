@@ -35,6 +35,9 @@
 use super::*;
 use pk_core::hedge::{Hedge, hedge_walk};
 
+mod spotlead;
+pub(super) use spotlead::SPOT_LEAD;
+
 /// Why live Kalshi-lead entries stopped.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KgHalt {
@@ -59,6 +62,14 @@ const SHADOW_MIN_NET: f64 = 0.02;
 
 /// The journal type for `base` ("fill", "exit", ...) of the traded order or the shadow.
 fn kg_type(variant: &str, base: &str) -> &'static str {
+    if variant == SPOT_LEAD {
+        return match base {
+            "fill" => "sl_fill",
+            "no_fill" => "sl_no_fill",
+            "exit" => "sl_exit",
+            _ => "sl_settle",
+        };
+    }
     match (variant.is_empty(), base) {
         (true, "fill") => "kg_fill",
         (true, "no_fill") => "kg_no_fill",
@@ -801,6 +812,10 @@ impl Engine {
         let best_bid = book.and_then(Book::best_bid);
         let entry_cost = p.usd + p.fee;
         let pnl_sold = proceeds - fee - entry_cost * sold / p.shares.max(1e-9);
+        // The spot-lead shadow: where Kalshi and this side's ask stand now (how far they followed).
+        let follow = (p.variant == SPOT_LEAD).then(|| {
+            json!({"k_mid": self.kalshi_quote(ai, p.open, t_ns).map(|q| r4(q.mid)), "ask_side": book.and_then(Book::best_ask)})
+        });
         self.record(
             t_ns,
             kg_type(&p.variant, "exit"),
@@ -811,7 +826,7 @@ impl Engine {
                    "sold": r4(sold), "proceeds": r4(proceeds), "fee": r6(fee),
                    "avg": if sold > 1e-9 { r4(proceeds / sold) } else { Value::Null },
                    "pnl_sold": r4(pnl_sold), "per_share_sold": if sold > 1e-9 { r4(pnl_sold / sold) } else { Value::Null },
-                   "epoch": p.epoch, "variant": p.variant, "live": p.live}),
+                   "epoch": p.epoch, "variant": p.variant, "live": p.live, "follow": follow}),
         );
         let p = &mut self.p.kg[n];
         p.due.retain(|&d| d != delay_ms);
