@@ -132,6 +132,38 @@ pub struct KgExit {
     pub fee: f64,
 }
 
+/// A decision's bookkeeping, done after its order is on its way
+/// ([`Engine::finish_kg`]): the journal record, the sizing study, the
+/// sim's fixed-latency twin, the paper signature and the ask3 shadow.
+#[derive(Clone, Debug)]
+pub(super) struct KgPost {
+    id: u64,
+    asset: usize,
+    open: i64,
+    up: bool,
+    token: String,
+    trigger: &'static str,
+    kq: KQuote,
+    fair: f64,
+    ask: f64,
+    bid: Option<f64>,
+    fee: f64,
+    edge: f64,
+    limit: f64,
+    shadow_limit: f64,
+    shares: f64,
+    size_target: f64,
+    left: f64,
+    book_age_ms: Option<i64>,
+    poly_silence_ms: i64,
+    instant: (f64, f64, f64),
+    live: bool,
+    t_ns: i64,
+    fill_at_ns: i64,
+    /// The newest Kalshi frame's arrival (the feed's stamp) at the decision.
+    frame_ns: i64,
+}
+
 /// A Kalshi-lead order between its decision and its paper fill.
 #[derive(Clone, Debug)]
 pub(super) struct KgOrder {
@@ -324,7 +356,6 @@ impl Engine {
         let instant = walk(book, limit, shares, w.fee_rate, w.fee_exponent);
         let bid = book.best_bid();
         let book_age_ms = book.last_update_ns.map(|u| (t_ns - u) / 1_000_000);
-        let paper_latency_ns = self.cfg.paper_latency_ms * 1_000_000;
         let fill_delay_ns = self.fill_delay_ns();
         {
             let ws = self.wstate.entry((i, open)).or_default();
@@ -334,42 +365,13 @@ impl Engine {
         self.p.next_kg_id += 1;
         let id = self.p.next_kg_id;
         self.dirty = true;
-        self.record(
-            t_ns,
-            "kg_decision",
-            json!({"id": id, "asset": w.asset, "open": open, "side": if up { "up" } else { "down" }, "left": r4(left),
-                   "trigger": trigger, "kalshi_bid": r4(kq.bid), "kalshi_ask": r4(kq.ask), "kalshi_side": r4(fair),
-                   "kalshi_age_ms": kq.age_ms, "ask": ask, "bid": bid, "fee": r6(fee), "edge": r6(edge),
-                   "limit": r4(limit), "shares": shares, "book_age_ms": book_age_ms, "poly_silence_ms": poly_silence_ms,
-                   "instant_shares": r4(instant.0), "instant_usd": r4(instant.1), "epoch": self.cfg.epoch,
-                   "mode": if live { "live" } else { "paper" },
-                   "size_rule": self.cfg.kg.size, "size_target": r4(size_target), "lat": self.lat_json(),
-                   "shadow": {"name": SHADOW, "limit": r4(shadow_limit)}}),
-        );
-        // The study sizes every rule itself; its flat rule stays the configured share count.
-        self.study_open("kg", id, i, open, up, limit, fair, ask + fee, self.cfg.kg.shares, t_ns);
         let token = w.token(up).to_owned();
-        if !live {
-            self.want_sign("kg", id, &token, limit, shares);
-        }
-        if self.sim.on {
-            self.kg_ref.push(KgRef {
-                id,
-                asset: i,
-                open,
-                token: token.clone(),
-                limit,
-                shares,
-                decision_ns: t_ns,
-                at_ns: t_ns + paper_latency_ns,
-            });
-        }
         let order = KgOrder {
             id,
             asset: i,
             open,
             up,
-            token: w.token(up).to_owned(),
+            token: token.clone(),
             limit,
             shares,
             edge,
@@ -377,25 +379,97 @@ impl Engine {
             fill_at_ns: t_ns + fill_delay_ns,
             variant: "",
         };
+        // The order first; everything else waits for finish_kg (after dispatch).
         if live {
-            self.kg_actions.push(Action::KgEnter { id, asset: w.asset.clone(), token: order.token.clone(), limit, shares, ask });
+            self.kg_actions.push(Action::KgEnter { id, asset: w.asset.clone(), token: token.clone(), limit, shares, ask });
             self.kg_inflight.insert(id, order);
+            self.kg_frame_ns.insert(id, self.k_last_frame_ns);
         } else {
             self.kg_pending.push(order);
         }
-        self.kg_pending.push(KgOrder {
+        self.kg_post.push(KgPost {
             id,
             asset: i,
             open,
             up,
             token,
-            limit: shadow_limit,
-            shares,
+            trigger,
+            kq,
+            fair,
+            ask,
+            bid,
+            fee,
             edge,
-            decision_ns: t_ns,
+            limit,
+            shadow_limit,
+            shares,
+            size_target,
+            left,
+            book_age_ms,
+            poly_silence_ms,
+            instant,
+            live,
+            t_ns,
             fill_at_ns: t_ns + fill_delay_ns,
-            variant: SHADOW,
+            frame_ns: self.k_last_frame_ns,
         });
+    }
+
+    /// The bookkeeping of the decisions since the last call, in order: run by
+    /// the app once their orders are dispatched (and by `take_records` and
+    /// `tick`, so nothing is left behind).
+    pub fn finish_kg(&mut self) {
+        if self.kg_post.is_empty() {
+            return;
+        }
+        let paper_latency_ns = self.cfg.paper_latency_ms * 1_000_000;
+        for k in std::mem::take(&mut self.kg_post) {
+            let asset = self.cfg.assets.get(k.asset).cloned().unwrap_or_default();
+            let lat = self.lat_json();
+            self.record(
+                k.t_ns,
+                "kg_decision",
+                json!({"id": k.id, "asset": asset, "open": k.open, "side": if k.up { "up" } else { "down" }, "left": r4(k.left),
+                       "trigger": k.trigger, "kalshi_bid": r4(k.kq.bid), "kalshi_ask": r4(k.kq.ask), "kalshi_side": r4(k.fair),
+                       "kalshi_age_ms": k.kq.age_ms, "ask": k.ask, "bid": k.bid, "fee": r6(k.fee), "edge": r6(k.edge),
+                       "limit": r4(k.limit), "shares": k.shares, "book_age_ms": k.book_age_ms, "poly_silence_ms": k.poly_silence_ms,
+                       "instant_shares": r4(k.instant.0), "instant_usd": r4(k.instant.1), "epoch": self.cfg.epoch,
+                       "mode": if k.live { "live" } else { "paper" },
+                       "size_rule": self.cfg.kg.size, "size_target": r4(k.size_target), "lat": lat,
+                       "frame_ns": k.frame_ns, "frame_to_decision_us": (k.t_ns - k.frame_ns) / 1_000,
+                       "shadow": {"name": SHADOW, "limit": r4(k.shadow_limit)}}),
+            );
+            // The study sizes every rule itself; its flat rule stays the configured share count.
+            self.study_open("kg", k.id, k.asset, k.open, k.up, k.limit, k.fair, k.ask + k.fee, self.cfg.kg.shares, k.t_ns);
+            if !k.live {
+                self.want_sign("kg", k.id, &k.token, k.limit, k.shares);
+            }
+            if self.sim.on {
+                self.kg_ref.push(KgRef {
+                    id: k.id,
+                    asset: k.asset,
+                    open: k.open,
+                    token: k.token.clone(),
+                    limit: k.limit,
+                    shares: k.shares,
+                    decision_ns: k.t_ns,
+                    at_ns: k.t_ns + paper_latency_ns,
+                });
+            }
+            self.kg_pending.push(KgOrder {
+                id: k.id,
+                asset: k.asset,
+                open: k.open,
+                up: k.up,
+                token: k.token,
+                limit: k.shadow_limit,
+                shares: k.shares,
+                edge: k.edge,
+                decision_ns: k.t_ns,
+                fill_at_ns: k.fill_at_ns,
+                variant: SHADOW,
+            });
+        }
     }
 
     /// The traded size for a Kalshi-lead entry: `(shares, the rule's target)`.
@@ -506,6 +580,7 @@ impl Engine {
     /// minimum (the study's hedge at the fill); the rest stays unhedged.
     pub fn on_kg_live(&mut self, id: u64, r: LiveResult, t_ns: i64) {
         let Some(o) = self.kg_inflight.remove(&id) else { return };
+        let frame_ns = self.kg_frame_ns.remove(&id);
         let Some(w) = self.windows.get(&(o.asset, o.open)).cloned() else { return };
         let fee = if r.shares > 0.0 { taker_fee(r.usd / r.shares, r.shares, w.fee_rate, w.fee_exponent) } else { 0.0 };
         let body = json!({"id": id, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" },
@@ -516,6 +591,8 @@ impl Engine {
                           "dispatch_us": r.start_ns.map(|s| (s - o.decision_ns) / 1_000),
                           "write_us": r.write_us, "sign_us": r.sign_us, "fast": r.fast,
                           "to_send_us": r.start_ns.zip(r.write_us).map(|(s, w)| (s - o.decision_ns) / 1_000 + w as i64),
+                          // Kalshi frame arrival → bytes on the wire (µs).
+                          "frame_to_send_us": frame_ns.zip(r.start_ns.zip(r.write_us)).map(|(f, (s, w))| (s - f) / 1_000 + w as i64),
                           "held_ms": (t_ns - o.decision_ns) / 1_000_000, "epoch": self.cfg.epoch, "variant": ""});
         if r.error.is_some() && r.shares <= 1e-9 {
             self.kg_pm_errors += 1;

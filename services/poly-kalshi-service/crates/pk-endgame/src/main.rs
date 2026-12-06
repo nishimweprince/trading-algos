@@ -27,7 +27,7 @@ mod web;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use parking_lot::Mutex;
@@ -91,7 +91,14 @@ struct App {
     poly: Mutex<Option<FeedHandle>>,
     kalshi: Mutex<Option<FeedHandle>>,
     spot: Mutex<Vec<FeedHandle>>,
+    /// Records to the writer thread (summary, journal, log), off the engine lock.
+    rec_tx: std::sync::mpsc::Sender<Vec<Value>>,
+    /// The engine's state changed since the writer last saved it.
+    state_dirty: std::sync::atomic::AtomicBool,
 }
+
+/// The state file is written at most this often (the writer thread).
+const STATE_SAVE_EVERY: Duration = Duration::from_secs(1);
 
 fn load_state(p: &Path) -> anyhow::Result<Persisted> {
     if !p.is_file() {
@@ -101,11 +108,15 @@ fn load_state(p: &Path) -> anyhow::Result<Persisted> {
 }
 
 fn save_state(p: &Path, s: &Persisted) {
+    match serde_json::to_vec(s) {
+        Ok(b) => save_state_bytes(p, &b),
+        Err(e) => tracing::error!(error = %e, "state_write"),
+    }
+}
+
+fn save_state_bytes(p: &Path, b: &[u8]) {
     let tmp = p.with_extension("json.tmp");
-    let r = serde_json::to_vec_pretty(s)
-        .map_err(std::io::Error::other)
-        .and_then(|b| std::fs::write(&tmp, b))
-        .and_then(|()| std::fs::rename(&tmp, p));
+    let r = std::fs::write(&tmp, b).and_then(|()| std::fs::rename(&tmp, p));
     if let Err(e) = r {
         tracing::error!(error = %e, "state_write");
     }
@@ -143,36 +154,71 @@ fn window_info(asset: &str, open: i64, m: &Value) -> anyhow::Result<WindowInfo> 
 }
 
 impl App {
+    /// Takes the engine's new records and sign requests (all that happens
+    /// under the lock) and hands the records to the writer thread.
     fn flush(&self) {
         let (records, dirty, signs) = {
             let mut e = self.engine.lock();
             let d = std::mem::take(&mut e.dirty);
-            (e.take_records(), d.then(|| serde_json::to_value(&e.p).ok()).flatten(), e.take_sign_requests())
+            (e.take_records(), d, e.take_sign_requests())
         };
+        if dirty {
+            self.state_dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
         if let Some(tx) = &self.sign_tx {
             for r in signs {
                 let _ = tx.send(r);
             }
         }
-        if !records.is_empty() {
-            {
-                let mut sm = self.summary.lock();
-                for r in records.iter().filter(|r| r["type"] != "eg_sec") {
-                    sm.ingest(r);
-                }
-            }
-            let mut j = self.journal.lock();
-            for r in &records {
-                j.write(r.get("t_ns").and_then(Value::as_i64).unwrap_or_else(now_ns), r);
-                if matches!(r["type"].as_str(), Some("eg_decision" | "eg_fill" | "eg_no_fill" | "eg_settle" | "eg_halt" | "eg_kill")) {
-                    tracing::info!(target: "eg", "{r}");
-                }
+        if !records.is_empty() && self.rec_tx.send(records).is_err() {
+            tracing::error!("eg_writer_gone");
+        }
+    }
+
+    /// The writer's work for one batch of records: the page's summary, the
+    /// journal and the log.
+    fn write_records(&self, records: &[Value]) {
+        {
+            let mut sm = self.summary.lock();
+            for r in records.iter().filter(|r| r["type"] != "eg_sec") {
+                sm.ingest(r);
             }
         }
-        if let Some(v) = dirty
-            && let Ok(p) = serde_json::from_value::<Persisted>(v)
-        {
-            save_state(&self.state_path, &p);
+        let mut j = self.journal.lock();
+        for r in records {
+            j.write(r.get("t_ns").and_then(Value::as_i64).unwrap_or_else(now_ns), r);
+            if matches!(r["type"].as_str(), Some("eg_decision" | "eg_fill" | "eg_no_fill" | "eg_settle" | "eg_halt" | "eg_kill")) {
+                tracing::info!(target: "eg", "{r}");
+            }
+        }
+    }
+
+    /// Saves the state when it changed: serialised (compact) under the lock,
+    /// written after it.
+    fn save_if_dirty(&self) {
+        if self.state_dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            let bytes = serde_json::to_vec(&self.engine.lock().p);
+            match bytes {
+                Ok(b) => save_state_bytes(&self.state_path, &b),
+                Err(e) => tracing::error!(error = %e, "state_write"),
+            }
+        }
+    }
+
+    /// The writer thread: records as they come, the state at most every
+    /// [`STATE_SAVE_EVERY`]. Ends when every sender is gone.
+    fn writer(self: Arc<Self>, rx: std::sync::mpsc::Receiver<Vec<Value>>) {
+        let mut last_save = Instant::now();
+        loop {
+            match rx.recv_timeout(STATE_SAVE_EVERY) {
+                Ok(records) => self.write_records(&records),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if last_save.elapsed() >= STATE_SAVE_EVERY {
+                self.save_if_dirty();
+                last_save = Instant::now();
+            }
         }
     }
 
@@ -195,11 +241,68 @@ impl App {
         out
     }
 
-    /// Applies queued frames in batches under one lock, then evaluates each
-    /// asset whose book changed (`trigger` "book").
-    async fn apply_frames(self: Arc<Self>, mut rx: tokio::sync::mpsc::UnboundedReceiver<Frame>) {
-        let mut buf = Vec::with_capacity(512);
-        while rx.recv_many(&mut buf, 512).await > 0 {
+    /// Applies queued frames, Kalshi's first (`biased`): a Kalshi batch is
+    /// applied, the Kalshi-lead rule evaluated on the assets it moved, and
+    /// its orders dispatched before anything else; Polymarket and spot frames
+    /// follow in batches of at most [`BATCH`].
+    async fn apply_frames(
+        self: Arc<Self>,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<Frame>,
+        mut krx: tokio::sync::mpsc::UnboundedReceiver<Frame>,
+    ) {
+        const BATCH: usize = 64;
+        let mut buf = Vec::with_capacity(BATCH);
+        let mut kbuf = Vec::with_capacity(BATCH);
+        loop {
+            tokio::select! {
+                biased;
+                n = krx.recv_many(&mut kbuf, BATCH) => {
+                    if n == 0 {
+                        break;
+                    }
+                    self.apply_kalshi(&mut kbuf);
+                }
+                n = rx.recv_many(&mut buf, BATCH) => {
+                    if n == 0 {
+                        break;
+                    }
+                    self.apply_batch(&mut buf);
+                }
+            }
+        }
+    }
+
+    /// Kalshi frames: apply, evaluate the Kalshi-lead rule, send, then the bookkeeping.
+    fn apply_kalshi(self: &Arc<Self>, buf: &mut Vec<Frame>) {
+        let acts = {
+            let mut e = self.engine.lock();
+            let mut k_touched: BTreeSet<usize> = BTreeSet::new();
+            for f in buf.drain(..) {
+                match f {
+                    Frame::Kalshi('k', text, t) => k_touched.extend(e.on_kalshi(&text, t)),
+                    Frame::Kalshi('c', text, t) if text.contains("\"venue\":\"k\"") => {
+                        e.invalidate_kalshi();
+                        e.on_feed_event("kalshi", if text.contains("resync") { "resync" } else { "reconnect" }, &text, t);
+                    }
+                    _ => {}
+                }
+            }
+            let t = now_ns();
+            for &i in &k_touched {
+                e.evaluate_kg(i, t, "kalshi");
+            }
+            e.take_kg_actions()
+        };
+        if !acts.is_empty() {
+            self.dispatch(acts);
+            self.engine.lock().finish_kg();
+        }
+    }
+
+    /// Polymarket and spot frames: the Kalshi-lead rule on moved books (sent
+    /// first), then the endgame rule.
+    fn apply_batch(self: &Arc<Self>, buf: &mut Vec<Frame>) {
+        {
             let actions = {
                 let mut e = self.engine.lock();
                 let mut touched: BTreeSet<usize> = BTreeSet::new();
@@ -239,7 +342,14 @@ impl App {
                     e.evaluate_kg(i, t, "book");
                 }
                 // Live Kalshi-lead orders first: they are the latency-sensitive ones.
-                let mut acts = e.take_kg_actions();
+                let kg = e.take_kg_actions();
+                if !kg.is_empty() {
+                    drop(e);
+                    self.dispatch(kg);
+                    e = self.engine.lock();
+                }
+                e.finish_kg();
+                let mut acts = Vec::new();
                 acts.extend(s_touched.difference(&touched).filter_map(|&i| e.evaluate_now(i, t, "spot")));
                 acts.extend(touched.into_iter().filter_map(|i| e.evaluate_now(i, t, "book")));
                 acts
@@ -625,6 +735,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         None
     };
     let (sign_tx, sign_rx) = tokio::sync::mpsc::unbounded_channel::<SignReq>();
+    let (rec_tx, rec_rx) = std::sync::mpsc::channel::<Vec<Value>>();
     let app = Arc::new(App {
         engine: Mutex::new(Engine::new(cfg.clone(), persisted)),
         journal: Mutex::new(JsonlDaily::new(cfg.state_dir.join("journal"))),
@@ -638,7 +749,13 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         poly: Mutex::new(None),
         kalshi: Mutex::new(None),
         spot: Mutex::new(Vec::new()),
+        rec_tx,
+        state_dirty: std::sync::atomic::AtomicBool::new(false),
     });
+    {
+        let a = app.clone();
+        std::thread::Builder::new().name("eg-writer".into()).spawn(move || a.writer(rec_rx))?;
+    }
     if let Some(addr) = cfg.ui_addr {
         let a = app.clone();
         let token = cfg.ui_token.clone();
@@ -649,9 +766,11 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         });
     }
 
-    // Socket frames go through one queue to one applier task.
+    // Socket frames go to one applier task: Kalshi's on their own queue,
+    // drained first.
     let (ftx, frx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
-    tokio::spawn(app.clone().apply_frames(frx));
+    let (ktx, krx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
+    tokio::spawn(app.clone().apply_frames(frx, krx));
     // Polymarket books.
     let tx = ftx.clone();
     let poly = spawn_feed(
@@ -690,7 +809,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         let pem = std::fs::read_to_string(path)
             .map_err(|e| anyhow::anyhow!("KALSHI_PRIVATE_KEY_PATH {}: {e}", path.display()))?;
         let signer = Arc::new(KalshiSigner::from_pem(id, &pem)?);
-        let tx = ftx.clone();
+        let tx = ktx.clone();
         let feed = spawn_feed(
             cfg.kalshi_ws_url.clone(),
             FeedKind::Kalshi { signer },
@@ -886,9 +1005,12 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         app.flush();
     }
     tracing::info!("stopping");
-    let p = serde_json::to_value(&app.engine.lock().p)?;
-    save_state(&app.state_path, &serde_json::from_value(p)?);
-    app.flush();
+    // Inline, not through the writer: the process is about to end.
+    let records = app.engine.lock().take_records();
+    app.write_records(&records);
+    save_state(&app.state_path, &app.engine.lock().p);
+    // Give the writer a moment for batches already sent.
+    std::thread::sleep(Duration::from_millis(200));
     Ok(())
 }
 
