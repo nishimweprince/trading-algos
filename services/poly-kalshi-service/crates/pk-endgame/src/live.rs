@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 
 use pk_exec::presign::PresignCache;
 use pk_exec::{
-    ClobExec, CtfRedeemer, LiveExec, LiveLimits, RelayerConfig, SdkSigner, WalletConfig, WalletRedeemer, WarmConfig,
+    ClobExec, CtfRedeemer, LiveExec, LiveLimits, RelayerConfig, SdkSigner, Top, WalletConfig, WalletRedeemer, WarmConfig,
     WarmHttp,
 };
+use parking_lot::Mutex;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+use std::collections::HashMap;
 
 use crate::config::Config;
 use crate::engine::LiveResult;
@@ -173,6 +175,9 @@ pub struct KgExec {
     pub signature_type: u8,
     /// Only when hedging (`PK_EG_KG_HEDGE=yes`).
     pub kalshi: Option<crate::kalshi_trade::KalshiTrader>,
+    /// Each token's tick and minimum order size, read once (at discovery) so
+    /// an entry need not look at the book over REST before it sends.
+    meta: Mutex<HashMap<String, (Decimal, Decimal)>>,
 }
 
 /// Between two tries of a live exit's sell.
@@ -206,7 +211,14 @@ impl KgExec {
         } else {
             None
         };
-        Ok(Self { live, clob, signature_type: cfg.signature_type, kalshi })
+        Ok(Self { live, clob, signature_type: cfg.signature_type, kalshi, meta: Mutex::new(HashMap::new()) })
+    }
+
+    /// Reads and keeps `token`'s tick and minimum size (one REST look).
+    pub async fn warm(&self, token: &str) -> anyhow::Result<()> {
+        let top = self.clob.top(token).await?;
+        self.meta.lock().insert(token.to_owned(), (top.tick, top.min_size));
+        Ok(())
     }
 
     /// The live exit: FAK sells of `shares` `ticks` under the best bid, never
@@ -279,15 +291,30 @@ impl KgExec {
         out
     }
 
-    /// A FAK buy of `shares` at up to `limit` (as [`Exec::enter`]). A FAK the
-    /// venue kills for want of a match is a miss (a note), not an error.
-    pub async fn enter(&self, token: &str, limit: f64, shares: f64) -> LiveResult {
+    /// A FAK buy of `shares` at up to `limit` (as [`Exec::enter`]), priced
+    /// from `ask`, the engine's book at the decision, with the token's kept
+    /// tick and minimum size; a token not yet warmed looks at the book over
+    /// REST first (and is kept). A FAK the venue kills for want of a match is
+    /// a miss (a note), not an error.
+    pub async fn enter(&self, token: &str, limit: f64, shares: f64, ask: f64) -> LiveResult {
         let t0 = Instant::now();
-        let top = match self.clob.top(token).await {
-            Ok(t) => t,
-            Err(e) => return LiveResult { error: Some(format!("top: {e:#}")), ..Default::default() },
+        let start_ns = crate::now_ns();
+        let kept = self.meta.lock().get(token).copied();
+        let (top, fast) = match kept {
+            Some((tick, min_size)) => (Top { best_bid: None, best_ask: Some(dec(ask, 3)), tick, min_size }, true),
+            None => match self.clob.top(token).await {
+                Ok(t) => {
+                    self.meta.lock().insert(token.to_owned(), (t.tick, t.min_size));
+                    (t, false)
+                }
+                Err(e) => {
+                    return LiveResult { error: Some(format!("top: {e:#}")), start_ns: Some(start_ns), ..Default::default() };
+                }
+            },
         };
         let ex = self.live.enter(token, dec(limit, 3), dec(shares, 2), &top, t0).await;
+        let rec = ex.records.last();
+        let (write_us, sign_us) = (rec.map(|r| r.decision_to_write_us), rec.map(|r| r.sign_us));
         let (error, note) = match ex.error.or(ex.refused) {
             Some(e) if fak_unmatched(&e) => (None, Some("no match".to_owned())),
             e => (e, None),
@@ -299,6 +326,10 @@ impl KgExec {
             error,
             note,
             ack_us: ex.decision_to_ack_us,
+            start_ns: Some(start_ns),
+            write_us: write_us.filter(|&w| w > 0),
+            sign_us,
+            fast,
             ..Default::default()
         }
     }

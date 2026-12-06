@@ -181,7 +181,9 @@ pub enum Action {
     /// Redeem a settled condition the wallet holds a winner of.
     Redeem { condition_id: String },
     /// Live Kalshi lead: a real FAK buy on Polymarket.
-    KgEnter { id: u64, asset: String, token: String, limit: f64, shares: f64 },
+    /// `ask` is the engine's best ask at the decision: the order is priced
+    /// from it without another look at the book.
+    KgEnter { id: u64, asset: String, token: String, limit: f64, shares: f64, ask: f64 },
     /// Live Kalshi lead: the fill's hedge, an IOC on Kalshi (`bid` buys YES,
     /// else sells YES = buys NO), limit quoted as the YES price.
     KgHedge { id: u64, ticker: String, bid: bool, yes_price: f64, count: f64 },
@@ -238,6 +240,13 @@ pub struct LiveResult {
     pub held_after: Option<f64>,
     /// An exit: the sell orders it took (credit waits and partial fills retry).
     pub tries: u32,
+    /// Wall clock (ns) when the order path picked the action up.
+    pub start_ns: Option<i64>,
+    /// From that pickup to the order's bytes on the wire, and its signing, µs.
+    pub write_us: Option<u64>,
+    pub sign_us: Option<u64>,
+    /// The order was priced from the engine's book (no REST look first).
+    pub fast: bool,
 }
 
 /// One Kalshi market's book: YES bids and NO bids (a NO bid at p is a YES ask at 1 − p).
@@ -2523,8 +2532,9 @@ mod tests {
         assert_eq!(kinds(&e.take_records(), "kg_decision")[0]["mode"], "live");
         // $5 for both legs: limit 0.54 + No at 0.41 = 0.95 a share → 5.26 shares; nothing paper.
         let acts = e.take_kg_actions();
-        let Action::KgEnter { id, limit, shares, .. } = acts[0].clone() else { panic!("{acts:?}") };
+        let Action::KgEnter { id, limit, shares, ask, .. } = acts[0].clone() else { panic!("{acts:?}") };
         assert_eq!((limit, shares), (0.54, 5.26));
+        assert_eq!(ask, 0.53, "priced from the engine's book");
         assert!(e.take_sign_requests().is_empty());
         assert!((e.kg_open_cost() - 0.54 * 5.26).abs() < 1e-9);
         // The fill is booked and hedged: an Up position buys No = sells YES at ≥ 0.59.
