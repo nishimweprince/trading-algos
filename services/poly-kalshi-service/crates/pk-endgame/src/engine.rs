@@ -249,6 +249,8 @@ pub struct LiveResult {
     pub fast: bool,
     /// Signed by the direct signer (else the SDK's builder).
     pub direct: Option<bool>,
+    /// The connection the entry went out on: "fast" (FastSender) or "h2".
+    pub wire: Option<&'static str>,
 }
 
 /// One Kalshi market's book: YES bids and NO bids (a NO bid at p is a YES ask at 1 − p).
@@ -2640,6 +2642,43 @@ mod tests {
         e.on_kg_live(id, LiveResult { shares, usd: shares * 0.53, ..Default::default() }, fill_t);
         assert!(e.take_kg_actions().is_empty(), "no Kalshi hedge with PK_EG_KG_HEDGE=no");
         (id, shares, fill_t)
+    }
+
+    /// Not a pass/fail on speed beyond a loose bound: prints the decision
+    /// path's cost (`cargo test --release -p pk-endgame kg_decision_path -- --nocapture`).
+    #[test]
+    fn kg_decision_path_timing() {
+        let t = (OPEN + 300) * NS;
+        // A firing decision: Kalshi frame → evaluate → the order handed over (fresh engines).
+        let n = 200;
+        let mut es: Vec<Engine> = (0..n)
+            .map(|_| {
+                let mut e = kg_exit_engine(&[]);
+                e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+                e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+                e
+            })
+            .collect();
+        let frame = kalshi_frame(0.59, 0.61);
+        let t0 = std::time::Instant::now();
+        for e in &mut es {
+            e.on_kalshi(&frame, t);
+            e.evaluate_kg(0, t, "kalshi");
+            std::hint::black_box(e.take_kg_actions());
+        }
+        let fire = t0.elapsed() / n;
+        // The usual frame: Kalshi agrees with the book (no edge), nothing sent.
+        let e = &mut es[0];
+        let quiet = kalshi_frame(0.52, 0.54);
+        let m = 2_000;
+        let t0 = std::time::Instant::now();
+        for k in 0..m {
+            e.on_kalshi(&quiet, t + i64::from(k));
+            e.evaluate_kg(0, t + i64::from(k), "kalshi");
+        }
+        let quiet_t = t0.elapsed() / m as u32;
+        eprintln!("kg decision path: firing {fire:?}, quiet frame {quiet_t:?}");
+        assert!(fire.as_micros() < 500 && quiet_t.as_micros() < 200, "{fire:?} {quiet_t:?}");
     }
 
     #[test]

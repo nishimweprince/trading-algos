@@ -67,6 +67,9 @@ pub struct Summary {
     kg_live_fills: BTreeMap<u64, Value>,
     kg_live_exits: BTreeMap<u64, Vec<Value>>,
     kg_live_no_fills: u64,
+    /// Live entries' timings (µs), the last [`LIVE_LAT_KEEP`]: Kalshi frame →
+    /// wire, decision → wire, signing.
+    kg_lat: [VecDeque<f64>; 3],
     windows: u64,
     first_ns: Option<i64>,
     /// The sizing and hedge study: strategy → its fills and settles.
@@ -95,6 +98,9 @@ struct SimTally {
     kg_sim: HashMap<u64, f64>,
     kg_ref: HashMap<u64, f64>,
 }
+
+/// Live entries kept for the timing line.
+const LIVE_LAT_KEEP: usize = 50;
 
 fn push_keep(q: &mut VecDeque<f64>, x: f64) {
     q.push_back(x);
@@ -273,6 +279,7 @@ impl Summary {
             "kg_fill" if mine => {
                 if r.get("mode").and_then(Value::as_str) == Some("live") {
                     self.kg_live_fills.insert(id, r.clone());
+                    self.kg_lat_push(r);
                 }
                 self.kg_fills += 1;
                 self.sim.kg_sim.insert(id, f(r, "shares"));
@@ -280,6 +287,7 @@ impl Summary {
             "kg_no_fill" if mine => {
                 if r.get("mode").and_then(Value::as_str) == Some("live") {
                     self.kg_live_no_fills += 1;
+                    self.kg_lat_push(r);
                 }
                 self.kg_no_fills += 1;
                 self.sim.kg_sim.insert(id, 0.0);
@@ -401,6 +409,17 @@ impl Summary {
         out
     }
 
+    fn kg_lat_push(&mut self, r: &Value) {
+        for (q, k) in self.kg_lat.iter_mut().zip(["frame_to_send_us", "to_send_us", "sign_us"]) {
+            if let Some(x) = r.get(k).and_then(Value::as_f64) {
+                q.push_back(x);
+                while q.len() > LIVE_LAT_KEEP {
+                    q.pop_front();
+                }
+            }
+        }
+    }
+
     /// Live Kalshi-lead trades (epoch 7): real fills, their real exits and
     /// settled P&L, the mean slip against the paper exit, and the phase A read.
     fn kg_live_view(&self) -> Value {
@@ -486,6 +505,10 @@ impl Summary {
             "slip_c": slip_c.map(|c| round(c, 2)),
             "settled": st,
             "read": {"need": KG_LIVE_NEED, "have": n, "need_t": KG_T, "slip_floor_c": KG_LIVE_SLIP_C, "verdict": verdict},
+            "lat": {"n": self.kg_lat[1].len(),
+                    "frame_to_send_p50": quantile(&self.kg_lat[0], 0.5), "frame_to_send_p95": quantile(&self.kg_lat[0], 0.95),
+                    "to_send_p50": quantile(&self.kg_lat[1], 0.5), "to_send_p95": quantile(&self.kg_lat[1], 0.95),
+                    "sign_p50": quantile(&self.kg_lat[2], 0.5), "sign_p95": quantile(&self.kg_lat[2], 0.95)},
             "recent": recent,
         })
     }

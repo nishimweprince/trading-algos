@@ -366,6 +366,9 @@ function liveKg(s, kl) {
   $("live-note").textContent = `Buys on Polymarket after Kalshi moves, ${exit}. `
     + [(kc.assets || []).join(", "), `up to $${fx(kc.trade_usd, 0)} a trade`, `$${fx(kc.max_open_usd, 0)} open`,
        `−$${fx(kc.day_loss_usd, 0)} a day`, kc.hedge ? "hedged on Kalshi" : "no hedge"].filter(Boolean).join(" · ");
+  // Kalshi frame → wire and decision → wire, p50 / p95 over the last entries.
+  const ms = (us) => num(us) ? (us >= 1000 ? fx(us / 1000, 1) + " ms" : fx(us, 0) + " µs") : "—";
+  const latTxt = (t) => t.n ? `frame→wire ${ms(t.frame_to_send_p50)} / ${ms(t.frame_to_send_p95)} · decision→wire ${ms(t.to_send_p50)} / ${ms(t.to_send_p95)} · sign ${ms(t.sign_p50)} (p50 / p95, last ${t.n})` : "—";
   // A venue error arrives as JSON; show its message.
   const why = (r) => { try { return JSON.parse(r.replace(/^[^{]*/, "")).error || r; } catch { return r; } };
   const st = L.settled || {};
@@ -377,6 +380,7 @@ function liveKg(s, kl) {
     ["Open cost", usd(live.kg_open_cost)],
     ["Exit slip", L.slip_c != null ? cents(L.slip_c) + " a share" : "—"],
     ["Exit errors", `${L.exit_errors ?? 0}${L.last_error ? " · " + why(L.last_error) : ""}`],
+    ["Order timing", latTxt(L.lat || {})],
   ]);
   const rd = L.read || {};
   $("live-read-note").textContent = `At ${rd.need ?? 150} settled trades: P&L above zero with t ≥ ${rd.need_t ?? 2}, and slip no worse than ${fx(rd.slip_floor_c ?? -1, 0)}¢.`;

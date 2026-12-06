@@ -590,7 +590,7 @@ impl Engine {
                           // Decision → order path pickup → bytes on the wire (µs).
                           "dispatch_us": r.start_ns.map(|s| (s - o.decision_ns) / 1_000),
                           "write_us": r.write_us, "sign_us": r.sign_us, "fast": r.fast,
-                          "signer": r.direct.map(|d| if d { "direct" } else { "sdk" }),
+                          "signer": r.direct.map(|d| if d { "direct" } else { "sdk" }), "wire": r.wire,
                           "to_send_us": r.start_ns.zip(r.write_us).map(|(s, w)| (s - o.decision_ns) / 1_000 + w as i64),
                           // Kalshi frame arrival → bytes on the wire (µs).
                           "frame_to_send_us": frame_ns.zip(r.start_ns.zip(r.write_us)).map(|(f, (s, w))| (s - f) / 1_000 + w as i64),

@@ -20,6 +20,7 @@ mod config;
 mod engine;
 mod kalshi_trade;
 mod live;
+mod hot;
 mod model;
 mod summary;
 mod web;
@@ -794,7 +795,16 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     // drained first.
     let (ftx, frx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
     let (ktx, krx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
-    tokio::spawn(app.clone().apply_frames(frx, krx));
+    // PK_EG_HOT_CORE: the applier (and so the kg entries it dispatches) and
+    // the Kalshi feed on their own pinned thread; else the shared runtime.
+    let hot = match cfg.hot_core {
+        Some(core) => Some(hot::HotThread::start(core, cfg.hot_spin)?),
+        None => None,
+    };
+    match &hot {
+        Some(h) => drop(h.handle.spawn(app.clone().apply_frames(frx, krx))),
+        None => drop(tokio::spawn(app.clone().apply_frames(frx, krx))),
+    }
     // Polymarket books.
     let tx = ftx.clone();
     let poly = spawn_feed(
@@ -834,6 +844,8 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("KALSHI_PRIVATE_KEY_PATH {}: {e}", path.display()))?;
         let signer = Arc::new(KalshiSigner::from_pem(id, &pem)?);
         let tx = ktx.clone();
+        // On the hot thread when there is one: spawn_feed spawns on the entered runtime.
+        let _hot = hot.as_ref().map(|h| h.handle.enter());
         let feed = spawn_feed(
             cfg.kalshi_ws_url.clone(),
             FeedKind::Kalshi { signer },
