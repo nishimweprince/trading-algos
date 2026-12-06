@@ -22,6 +22,10 @@ pub const GATE_AGREE: f64 = 0.99;
 /// The Kalshi-lead rule's read (PREREG "KG-1"): the traded exit over this many settled fills.
 pub const KG_NEED: usize = 300;
 pub const KG_T: f64 = 2.0;
+/// PREREG epoch 7 phase A: settled live trades before the read, and the mean slip floor (¢).
+pub const KG_LIVE_NEED: usize = 150;
+pub const KG_LIVE_SLIP_C: f64 = -1.0;
+const LIVE_RECENT: usize = 25;
 const KEEP_CLOSES: usize = 7 * 96;
 const RECENT: usize = 40;
 const SERIES_POINTS: usize = 1_500;
@@ -59,6 +63,10 @@ pub struct Summary {
     kg_hedge_errors: u64,
     kg_hedge_last_error: Option<String>,
     kg_halts: Vec<Value>,
+    /// Live Kalshi-lead entries (`kg_fill` with mode live) and their live exits, by id.
+    kg_live_fills: BTreeMap<u64, Value>,
+    kg_live_exits: BTreeMap<u64, Vec<Value>>,
+    kg_live_no_fills: u64,
     windows: u64,
     first_ns: Option<i64>,
     /// The sizing and hedge study: strategy → its fills and settles.
@@ -263,10 +271,16 @@ impl Summary {
             }
             "kg_decision" if mine => self.kg_decisions.push(r.clone()),
             "kg_fill" if mine => {
+                if r.get("mode").and_then(Value::as_str) == Some("live") {
+                    self.kg_live_fills.insert(id, r.clone());
+                }
                 self.kg_fills += 1;
                 self.sim.kg_sim.insert(id, f(r, "shares"));
             }
             "kg_no_fill" if mine => {
+                if r.get("mode").and_then(Value::as_str) == Some("live") {
+                    self.kg_live_no_fills += 1;
+                }
                 self.kg_no_fills += 1;
                 self.sim.kg_sim.insert(id, 0.0);
             }
@@ -329,6 +343,7 @@ impl Summary {
                 }
             }
             "kg_halt" if mine => self.kg_halts.push(r.clone()),
+            "kg_live_exit" if mine => self.kg_live_exits.entry(id).or_default().push(r.clone()),
             "kg_shadow_fill" if mine => self.kg_shadow_fills += 1,
             "kg_shadow_no_fill" if mine => self.kg_shadow_no_fills += 1,
             "kg_shadow_settle" if mine => self.kg_shadow_settles.push(r.clone()),
@@ -384,6 +399,95 @@ impl Summary {
             out.push(v);
         }
         out
+    }
+
+    /// Live Kalshi-lead trades (epoch 7): real fills, their real exits and
+    /// settled P&L, the mean slip against the paper exit, and the phase A read.
+    fn kg_live_view(&self) -> Value {
+        let key = |s: &Value| (s["asset"].as_str().unwrap_or_default().to_owned(), i(s, "open"));
+        let settled: Vec<&Value> = self.kg_settles.iter().filter(|s| s["live"].as_bool() == Some(true)).collect();
+        let st = clustered(
+            &settled
+                .iter()
+                .map(|s| Row { key: key(s), shares: f(s, "shares"), pnl: f(s, "pnl") })
+                .filter(|r| r.pnl.is_finite() && r.shares > 0.0)
+                .collect::<Vec<_>>(),
+        );
+        let exits = self.kg_live_exits.values().flatten();
+        let (mut slip_w, mut slip_sh, mut sold, mut errors, mut notes, mut sent) = (0.0, 0.0, 0.0, 0u64, 0u64, 0u64);
+        let mut last_error: Option<String> = None;
+        for x in exits {
+            sent += 1;
+            let got = f(x, "sold");
+            if got.is_finite() && got > 0.0 {
+                sold += got;
+                if let Some(sl) = x["slip"].as_f64() {
+                    slip_w += sl * got;
+                    slip_sh += got;
+                }
+            }
+            if let Some(e) = x["error"].as_str() {
+                errors += 1;
+                last_error = Some(e.to_owned());
+            } else if x["note"].is_string() {
+                notes += 1;
+            }
+        }
+        let slip_c = (slip_sh > 0.0).then(|| 100.0 * slip_w / slip_sh);
+        let bought: f64 = self.kg_live_fills.values().map(|x| f(x, "shares")).filter(|x| x.is_finite()).sum();
+        let spent: f64 = self.kg_live_fills.values().map(|x| f(x, "usd")).filter(|x| x.is_finite()).sum();
+        let held = settled.iter().filter(|s| s["live_held"].as_f64().is_some_and(|h| h > 1e-6)).count();
+        let n = settled.len();
+        let pnl = st["pnl"].as_f64();
+        let t = st["t"].as_f64();
+        let verdict = if n < KG_LIVE_NEED {
+            "collecting"
+        } else if pnl.is_some_and(|p| p > 0.0) && t.is_some_and(|t| t >= KG_T) && slip_c.is_some_and(|c| c >= KG_LIVE_SLIP_C) {
+            "pass"
+        } else {
+            "fail"
+        };
+        let settle_of: HashMap<i64, &Value> = settled.iter().map(|s| (i(s, "id"), *s)).collect();
+        let recent: Vec<Value> = self
+            .kg_live_fills
+            .iter()
+            .rev()
+            .take(LIVE_RECENT)
+            .map(|(id, x)| {
+                let xs = self.kg_live_exits.get(id).map(Vec::as_slice).unwrap_or_default();
+                let got: f64 = xs.iter().map(|e| f(e, "sold")).filter(|v| v.is_finite()).sum();
+                let usd: f64 = xs.iter().map(|e| f(e, "usd")).filter(|v| v.is_finite()).sum();
+                let s = settle_of.get(&(*id as i64));
+                let left = xs.last().and_then(|e| e["left"].as_f64());
+                let status = match (s, xs.is_empty()) {
+                    (Some(_), _) => "settled",
+                    (None, true) => "open",
+                    (None, false) if left.is_some_and(|l| l > 1e-6) => "held",
+                    _ => "sold",
+                };
+                json!({
+                    "id": id, "t_ns": x["t_ns"], "asset": x["asset"], "side": x["side"],
+                    "shares": x["shares"], "avg": x["avg"], "usd": x["usd"],
+                    "sold": round(got, 4), "sell_avg": if got > 1e-9 { round(usd / got, 4) } else { Value::Null },
+                    "slip": xs.iter().find_map(|e| e["slip"].as_f64()).map(|v| round(v, 4)),
+                    "tries": xs.iter().map(|e| e["tries"].as_u64().unwrap_or(0)).sum::<u64>(),
+                    "error": xs.iter().rev().find_map(|e| e["error"].as_str().or(e["note"].as_str())),
+                    "status": status, "won": s.map(|v| v["won"].clone()),
+                    "pnl": s.map(|v| v["pnl"].clone())
+                        .unwrap_or_else(|| xs.iter().map(|e| f(e, "pnl_sold")).filter(|v| v.is_finite()).reduce(|a, b| a + b).map_or(Value::Null, |v| round(v, 4))),
+                })
+            })
+            .collect();
+        json!({
+            "entries": self.kg_live_fills.len(), "missed": self.kg_live_no_fills,
+            "bought_shares": round(bought, 2), "spent_usd": round(spent, 2),
+            "exits_sent": sent, "sold_shares": round(sold, 2), "exit_errors": errors, "exit_notes": notes,
+            "last_error": last_error, "held_to_settle": held,
+            "slip_c": slip_c.map(|c| round(c, 2)),
+            "settled": st,
+            "read": {"need": KG_LIVE_NEED, "have": n, "need_t": KG_T, "slip_floor_c": KG_LIVE_SLIP_C, "verdict": verdict},
+            "recent": recent,
+        })
     }
 
     /// The Kalshi-lead rule: counts, then the traded exit, holding and each
@@ -771,6 +875,7 @@ impl Summary {
             "halts": self.halts,
             "shadows": self.shadow_table(),
             "kg": self.kg_table(now_s),
+            "kg_live": self.kg_live_view(),
             "sim": self.sim.view(),
             "study": self.study_table(),
         })
@@ -917,6 +1022,36 @@ mod tests {
         assert_eq!(v["baseline"]["all"]["pnl"], 1.0);
         assert_eq!(v["baseline"]["epochs"][0], "1");
         assert_eq!(v["kpi"]["fill_rate"], 1.0);
+    }
+
+    #[test]
+    fn live_kg_trades_show_their_exit_slip_and_settled_pnl() {
+        let mut s = Summary { epoch: "7".into(), ..Summary::default() };
+        let e = |mut v: Value| {
+            v["epoch"] = "7".into();
+            v
+        };
+        s.ingest(&e(json!({"type": "kg_fill", "id": 1, "mode": "live", "asset": "SOL", "open": 0, "side": "down",
+                            "shares": 9.0, "usd": 2.52, "avg": 0.28, "t_ns": NS})));
+        s.ingest(&e(json!({"type": "kg_fill", "id": 2, "mode": "paper", "shares": 10.0, "t_ns": NS})));
+        s.ingest(&e(json!({"type": "kg_no_fill", "id": 3, "mode": "live", "t_ns": NS})));
+        s.ingest(&e(json!({"type": "kg_live_exit", "id": 1, "sold": 9.0, "usd": 1.71, "slip": -0.01, "pnl_sold": -0.842,
+                            "left": 0.0, "tries": 1, "error": null, "note": null, "t_ns": 2 * NS})));
+        let v = s.snapshot(json!({}), 3 * NS);
+        let l = &v["kg_live"];
+        assert_eq!((l["entries"].as_u64(), l["missed"].as_u64(), l["exits_sent"].as_u64()), (Some(1), Some(1), Some(1)));
+        assert_eq!(l["slip_c"], -1.0);
+        assert_eq!(l["recent"][0]["status"], "sold");
+        assert_eq!(l["recent"][0]["pnl"], -0.842);
+        assert_eq!(l["recent"][0]["sell_avg"], 0.19);
+        s.ingest(&e(json!({"type": "kg_settle", "id": 1, "live": true, "asset": "SOL", "open": 0, "shares": 9.0,
+                            "pnl": -0.842, "won": false, "live_held": 0.0, "t_ns": 3 * NS})));
+        let v = s.snapshot(json!({}), 4 * NS);
+        let l = &v["kg_live"];
+        assert_eq!(l["recent"][0]["status"], "settled");
+        assert_eq!(l["settled"]["pnl"], -0.84);
+        assert_eq!(l["read"]["have"], 1);
+        assert_eq!(l["read"]["verdict"], "collecting");
     }
 
     #[test]

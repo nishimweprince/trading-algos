@@ -38,6 +38,19 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
   font-size:12px; display:none; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .tip b { font-weight:600; }
 .err { margin-top:5px; font-size:12px; }
+:root { --live:#c62828; } @media (prefers-color-scheme:dark) { :root { --live:#ff5252; } }
+.live-panel { border:2px solid var(--live); border-radius:10px; padding:16px 18px; }
+.live-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.live-head h2 { font-size:16px; }
+.badge { display:inline-flex; align-items:center; gap:6px; padding:2px 10px; border-radius:999px; background:var(--live);
+  color:#fff; font-size:11px; font-weight:700; letter-spacing:.08em; }
+.badge.halted { background:var(--muted); }
+.badge .dot { width:7px; height:7px; border-radius:50%; background:#fff; animation:blink 1.6s ease-in-out infinite; }
+.badge.halted .dot { animation:none; }
+@keyframes blink { 50% { opacity:.25; } }
+@media (prefers-reduced-motion:reduce) { .badge .dot { animation:none; } }
+.live-panel h3, .paper-head { margin:18px 0 0; font-size:13px; font-weight:650; }
+.paper-head { margin:0; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; font-size:11px; }
 @media (max-width:760px) {
   table,tbody { display:block; }
   thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
@@ -53,6 +66,15 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
 <body>
 <header><h1 id="title">Polymarket Endgame</h1><p class="muted" id="sub">Loading…</p><p class="err" id="err"></p></header>
 <main>
+  <section class="live-panel" id="live-sec" hidden>
+    <div class="live-head"><span class="badge" id="live-badge"><span class="dot"></span><span id="live-badge-txt">LIVE</span></span><h2>Kalshi lead · real orders on Polymarket</h2></div>
+    <p class="muted" id="live-note"></p>
+    <dl id="live-kpi"></dl>
+    <h3>Pre-registered read (PREREG epoch 7, phase A)</h3><p class="muted" id="live-read-note"></p><dl id="live-read"></dl>
+    <h3>Live trades</h3><p class="muted" id="live-trades-note"></p><div id="live-trades"></div>
+    <div id="kg-live-box" hidden><h3>Kalshi hedge</h3><dl id="kg-live"></dl></div>
+  </section>
+  <p class="paper-head" id="paper-head" hidden>Paper and research below: no real orders</p>
   <div class="summaries">
     <section class="summary"><h2>Results</h2><p class="muted" id="results-note"></p><dl id="results"></dl></section>
     <section class="summary"><h2>Today (UTC)</h2><p class="muted" id="today-note"></p><dl id="today"></dl></section>
@@ -62,7 +84,7 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
   <section><h2>Cumulative P&amp;L</h2><p class="muted" id="chart-note"></p><div class="chart" id="chart"></div></section>
   <section><h2>Recent decisions</h2><p class="muted" id="recent-note"></p><div id="recent"></div></section>
   <section id="sim-sec" hidden><h2>Order path (simulation)</h2><p class="muted">Every decision's order is signed with the real wallet and never sent. Post-only probe orders that cannot fill (far under the bid, cancelled at once) time the round trip to Polymarket. A paper fill lands at decision + sign + round trip + the venue's taker hold, against the book then. Kalshi-lead decisions are also filled at the old fixed latency, for comparison.</p><dl id="sim-kpi"></dl></section>
-  <section><h2>Kalshi lead (the Polymarket US pattern)</h2><p class="muted" id="kg-note"></p><div id="kg-live-box" hidden><h3>LIVE: real orders, hedged on Kalshi, held to settlement</h3><dl id="kg-live"></dl></div><dl id="kg-kpi"></dl><h3>Shadow: limit at the ask + 3¢ (≥ 2¢ edge kept)</h3><p class="muted">Same decisions, size, arrival and exits as the traded order, paper only; not part of the pre-registered read or the open-cost cap.</p><dl id="kg-shadow"></dl><div id="kg"></div><h3>Why windows did not trade, last 24 hours</h3><div id="kg-gates"></div></section>
+  <section><h2>Kalshi lead (the Polymarket US pattern)</h2><p class="muted" id="kg-note"></p><dl id="kg-kpi"></dl><h3>Shadow: limit at the ask + 3¢ (≥ 2¢ edge kept)</h3><p class="muted">Same decisions, size, arrival and exits as the traded order, paper only; not part of the pre-registered read or the open-cost cap.</p><dl id="kg-shadow"></dl><div id="kg"></div><h3>Why windows did not trade, last 24 hours</h3><div id="kg-gates"></div></section>
   <section><h2>Sizing rules and Kalshi hedge</h2><p class="muted" id="study-note"></p>
     <p><label>Strategy <select id="study-strat"></select></label></p>
     <h3>Sizing (Polymarket only)</h3><div id="study-size"></div>
@@ -202,7 +224,7 @@ function dur(s) {
 function render(s) {
   const live = s.live || {}, k = s.kpi || {}, all = s.all || {}, g = s.gate || {};
   const isLive = live.mode === "live";
-  $("title").textContent = "Polymarket Endgame" + (isLive ? " · LIVE" : " · Paper") + (s.epoch ? " · Epoch " + s.epoch : "");
+  $("title").textContent = "Polymarket Endgame" + (live.kg_live ? " · LIVE: Kalshi lead" : isLive ? " · LIVE" : " · Paper") + (s.epoch ? " · Epoch " + s.epoch : "");
   document.title = $("title").textContent;
   const ages = Object.values(live.price_age_ms || {}).filter(num);
   const worst = ages.length ? Math.max(...ages) : null;
@@ -287,7 +309,8 @@ function render(s) {
   }
   const kg = s.kg || {};
   const rd = kg.read || {};
-  $("kg-note").textContent = "From 60 s after the open to 60 s before the close, buy the side 5–15¢ under Kalshi's mid for the same window after the fee (Kalshi spread ≤ 3¢), once per coin-window, " + (live.kg_size && live.kg_size !== "flat" ? live.kg_size + " size" : "10 shares") + " on paper; sell into the bids 2 s after the fill. Holding to settlement and exits at 1, 5 and 10 s are scored on the same fills. Separate from the endgame rule. "
+  const kc = live.kg_cfg || {}, exitS = fx((kc.exit_ms ?? 2000) / 1000, 0);
+  $("kg-note").textContent = "From 60 s after the open to 60 s before the close, buy the side 5–15¢ under Kalshi's mid for the same window after the fee (Kalshi spread ≤ 3¢), once per coin-window, " + (live.kg_size && live.kg_size !== "flat" ? live.kg_size + " size" : "10 shares") + (live.kg_live ? " with real orders (see LIVE above)" : " on paper") + `; sell into the bids ${exitS} s after the fill. This table scores the paper exits on the same fills: holding to settlement and each probe delay. Separate from the endgame rule. `
     + `Pre-registered read (PREREG KG-1): ${rd.have ?? 0} of ${rd.need ?? 300} settled — ${rd.verdict || "collecting"}.`;
   pairs("kg-kpi", [
     ["Decisions", `${kg.decisions ?? 0} (${kg.decisions_today ?? 0} today)`],
@@ -295,18 +318,7 @@ function render(s) {
     ["Settled", String(kg.settled ?? 0)],
     ["Triggered by", Object.entries(kg.triggers || {}).map(([k, n]) => `${k} ${n}`).join(", ") || "—"],
   ]);
-  const kl = kg.live || {};
-  $("kg-live-box").hidden = !live.kg_live;
-  if (live.kg_live) {
-    const halt = live.kg_halt;
-    pairs("kg-live", [
-      ["State", live.kg_halted ? `HALTED: ${halt ? halt.reason : "?"}${halt && halt.sticky ? " (clear by hand)" : " (until the next UTC day)"}` : "trading"],
-      ["Today (settled, both legs)", usd(live.kg_day_pnl)],
-      ["Open cost now", usd(live.kg_open_cost)],
-      ["Kalshi hedges", `${kl.hedges_sent ?? 0} sent · ${fx(kl.contracts_got, 2)} of ${fx(kl.contracts_wanted, 2)} contracts filled · not sent: ${Object.entries(kl.hedges_skipped || {}).map(([k, n]) => `${k} ${n}`).join(", ") || "none"}`],
-      ["Hedge errors", `${kl.hedge_errors ?? 0}${kl.last_error ? " · last: " + kl.last_error : ""}`],
-    ]);
-  }
+  liveKg(s, kg.live || {});
   const sh = kg.shadow || {}, shRow = (l) => (sh.rows || []).find((r) => r.label === l) || {};
   const shTxt = (r) => r.n ? `${usd(r.pnl)} · ${cents(r.net_c)}/share · t ${sg(r.t, 2)} · ${r.n}` : "—";
   pairs("kg-shadow", [
@@ -316,7 +328,7 @@ function render(s) {
     ["Extra fills only: 2 s exit", shTxt(shRow("extra_traded"))],
     ["Extra fills only: hold", shTxt(shRow("extra_hold"))],
   ]);
-  const KG_NAMES = { traded: "Exit at 2 s (traded)", hold: "Hold to settlement" };
+  const KG_NAMES = { traded: `Exit at ${exitS} s (traded)`, hold: "Hold to settlement" };
   $("kg").replaceChildren(table([
     { h: "Exit", v: (r) => KG_NAMES[r.label] || (r.delay_ms != null ? `Exit at ${fx(r.delay_ms / 1000, 0)} s` : r.label) },
     { h: "Positions", v: (r) => String(r.n) }, { h: "Net per share", v: (r) => cents(r.net_c) },
@@ -343,6 +355,60 @@ function render(s) {
     { h: "Last gate", v: (r) => GATE_NAMES[r.gate] || r.gate }, { h: "Windows", v: (r) => String(r.n) },
   ], s.gates_24h || [], "No windows closed yet."));
   tone();
+}
+
+// The live Kalshi-lead panel at the top: state, caps, the phase A read and every live trade.
+function liveKg(s, kl) {
+  const live = s.live || {}, L = s.kg_live || {}, kc = live.kg_cfg || {}, on = !!live.kg_live;
+  $("live-sec").hidden = !on;
+  $("paper-head").hidden = !on;
+  if (!on) return;
+  const halt = live.kg_halt, halted = !!live.kg_halted;
+  $("live-badge").classList.toggle("halted", halted);
+  $("live-badge-txt").textContent = halted ? "LIVE · HALTED" : "LIVE";
+  const coins = (kc.assets || []).join(", ") || "all coins";
+  $("live-note").textContent = `Buys the Polymarket side Kalshi leads (fill-and-kill at the ask + 1¢), ${live.kg_size || "flat"} size up to ${fx(kc.trade_usd, 0)} USD a trade, `
+    + (kc.live_exit ? `sold into the bids ${fx(kc.exit_ms / 1000, 0)} s after the fill (${kc.exit_ticks ?? "?"} ticks under the bid, never under the entry less ${fx(100 * (kc.exit_max_loss ?? 0), 0)}¢; what cannot be sold is held to settlement)` : "held to settlement")
+    + (kc.hedge ? ", hedged on Kalshi" : ", not hedged") + `. ${coins}. Caps: ${fx(kc.max_open_usd, 0)} USD open, −${fx(kc.day_loss_usd, 0)} USD a day.`;
+  const st = L.settled || {};
+  pairs("live-kpi", [
+    ["State", halted ? `Halted: ${halt ? halt.reason : "?"}${halt && halt.sticky ? " (clear by hand)" : " (until the next UTC day)"}` : "Trading"],
+    ["Today (booked)", usd(live.kg_day_pnl)],
+    ["Settled P&L", usd(st.pnl)],
+    ["Trades", `${L.entries ?? 0} filled · ${L.missed ?? 0} missed`],
+    ["Open cost now", usd(live.kg_open_cost)],
+    ["Mean exit slip vs paper", L.slip_c != null ? cents(L.slip_c) + "/share" : "—"],
+    ["Exits", `${L.exits_sent ?? 0} sent · ${fx(L.sold_shares, 0)} of ${fx(L.bought_shares, 0)} shares sold · ${L.held_to_settle ?? 0} held to settlement`],
+    ["Exit errors", `${L.exit_errors ?? 0}${L.last_error ? " · last: " + L.last_error : ""}`],
+  ]);
+  const rd = L.read || {};
+  $("live-read-note").textContent = `Pass needs, at ${rd.need ?? 150} settled live trades: P&L above 0 with window-clustered t ≥ ${rd.need_t ?? 2}, and mean exit slip no worse than ${cents(rd.slip_floor_c ?? -1)}/share.`;
+  pairs("live-read", [
+    ["Settled", `${rd.have ?? 0} / ${rd.need ?? 150}`],
+    ["Net per share", cents(st.net_c)],
+    ["t (window-clustered)", sg(st.t, 2)],
+    ["Verdict", rd.verdict === "pass" ? "PASS" : rd.verdict === "fail" ? "FAIL" : "Collecting"],
+  ]);
+  const rows = L.recent || [];
+  $("live-trades-note").textContent = rows.length ? `Latest ${rows.length} of ${L.entries} live fills. Slip is the sale's average against the paper exit at the same moment; P&L is settled, or the sale's booked P&L until the window settles.` : "";
+  const STATUS = { settled: "Settled", sold: "Sold", held: "Held to settlement", open: "Open" };
+  $("live-trades").replaceChildren(table([
+    { h: "Time (UTC)", v: (r) => utc(r.t_ns / 1e6) }, { h: "Coin", v: (r) => r.asset },
+    { h: "Side", v: (r) => r.side === "up" ? "Up" : "Down" },
+    { h: "Bought", v: (r) => `${fx(r.shares, 2)} @ ${fx(r.avg, 3)}` },
+    { h: "Sold", v: (r) => r.sold > 0 ? `${fx(r.sold, 2)} @ ${fx(r.sell_avg, 3)}` : "—" },
+    { h: "Slip", v: (r) => r.slip != null ? cents(100 * r.slip) : "—" },
+    { h: "Tries", v: (r) => r.tries ? String(r.tries) : "—" },
+    { h: "Status", v: (r) => (STATUS[r.status] || r.status) + (r.error ? ` (${r.error})` : "") },
+    { h: "P&L (USD)", v: (r) => r.pnl != null ? usd(r.pnl).replace(" USD", "") : "—" },
+  ], rows, "No live trades yet."));
+  $("kg-live-box").hidden = !kc.hedge;
+  if (kc.hedge) {
+    pairs("kg-live", [
+      ["Kalshi hedges", `${kl.hedges_sent ?? 0} sent · ${fx(kl.contracts_got, 2)} of ${fx(kl.contracts_wanted, 2)} contracts filled · not sent: ${Object.entries(kl.hedges_skipped || {}).map(([k, n]) => `${k} ${n}`).join(", ") || "none"}`],
+      ["Hedge errors", `${kl.hedge_errors ?? 0}${kl.last_error ? " · last: " + kl.last_error : ""}`],
+    ]);
+  }
 }
 
 const STRAT_NAMES = { endgame: "Endgame (traded rule)", edge9: "Shadow: edge ≥ 9¢", fav40: "Shadow: ask ≥ 0.40",
