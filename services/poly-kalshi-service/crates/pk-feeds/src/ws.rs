@@ -576,14 +576,17 @@ impl Session<'_> {
     }
 
     async fn kalshi(&mut self, ws: &mut Ws, text: String) -> Result<bool, String> {
-        let Ok(body) = serde_json::from_str::<Value>(&text) else {
+        // Only the head (type, seq, sid; msg left raw): no tree is built for a
+        // book delta, the frames that matter for latency.
+        let Ok(body) = serde_json::from_str::<KalshiHead<'_>>(&text) else {
             (self.emit)('k', text);
             return Ok(true);
         };
-        let kind = body.get("type").and_then(Value::as_str).unwrap_or_default();
+        let kind = body.kind.as_deref().unwrap_or_default();
+        let msg = || body.msg.and_then(|m| serde_json::from_str::<Value>(m.get()).ok());
         match kind {
             "subscribed" => {
-                if let Some(sid) = body.get("msg").and_then(|m| m.get("sid")).and_then(Value::as_i64) {
+                if let Some(sid) = msg().and_then(|m| m.get("sid").and_then(Value::as_i64)) {
                     self.sid = Some(sid);
                     *self.shared.sid.lock() = Some(sid);
                 }
@@ -596,7 +599,7 @@ impl Session<'_> {
             "error" => {
                 set_error(
                     self.shared,
-                    format!("kalshi error: {}", body.get("msg").cloned().unwrap_or_default()),
+                    format!("kalshi error: {}", msg().unwrap_or_default()),
                 );
                 (self.emit)('k', text);
                 // A refused update leaves the subscription unknown: start over.
@@ -605,9 +608,7 @@ impl Session<'_> {
             _ => {}
         }
         // Every frame with a seq advances it, acknowledgements included.
-        if let (Some(seq), Some(sid)) =
-            (body.get("seq").and_then(Value::as_i64), body.get("sid").and_then(Value::as_i64))
-        {
+        if let (Some(seq), Some(sid)) = (body.seq, body.sid) {
             if let Some(&last) = self.seq.get(&sid)
                 && seq != last + 1
             {
@@ -622,6 +623,20 @@ impl Session<'_> {
         (self.emit)('k', text);
         Ok(true)
     }
+}
+
+/// The fields of a Kalshi frame the feed itself needs; the rest is skipped
+/// without building a tree.
+#[derive(serde::Deserialize)]
+struct KalshiHead<'a> {
+    #[serde(rename = "type", borrow, default)]
+    kind: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default)]
+    seq: Option<i64>,
+    #[serde(default)]
+    sid: Option<i64>,
+    #[serde(borrow, default)]
+    msg: Option<&'a serde_json::value::RawValue>,
 }
 
 /// `n` Polymarket sockets with assets spread round-robin across them, so each
@@ -734,3 +749,21 @@ pub const POLYBOLT_SYMBOLS: [(&str, &str); 8] = [
     ("HYPE", "hypeusd"),
     ("ZEC", "zecusd"),
 ];
+
+#[cfg(test)]
+mod kalshi_head_tests {
+    use super::KalshiHead;
+
+    #[test]
+    fn the_head_reads_type_seq_sid_and_leaves_msg_raw() {
+        let d = r#"{"type":"orderbook_delta","sid":7,"seq":42,"msg":{"market_ticker":"KXBTC","price":55,"delta":-3,"side":"yes"}}"#;
+        let h: KalshiHead<'_> = serde_json::from_str(d).unwrap();
+        assert_eq!((h.kind.as_deref(), h.seq, h.sid), (Some("orderbook_delta"), Some(42), Some(7)));
+        let s = r#"{"type":"subscribed","id":1,"msg":{"channel":"orderbook_delta","sid":9}}"#;
+        let h: KalshiHead<'_> = serde_json::from_str(s).unwrap();
+        let m: serde_json::Value = serde_json::from_str(h.msg.unwrap().get()).unwrap();
+        assert_eq!((h.kind.as_deref(), h.seq, m["sid"].as_i64()), (Some("subscribed"), None, Some(9)));
+        let e = r#"{"type":"error","id":2,"msg":{"code":6,"msg":"Already subscribed"}}"#;
+        assert!(serde_json::from_str::<KalshiHead<'_>>(e).unwrap().msg.is_some());
+    }
+}

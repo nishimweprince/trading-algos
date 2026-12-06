@@ -29,6 +29,12 @@ pub enum Exec {
 pub struct Config {
     pub mode: Mode,
     pub exec: Exec,
+    /// `PK_EG_HOT_CORE`: run the Kalshi feed, the frame applier and the live
+    /// entries on one thread pinned to this core (unset: no hot thread).
+    /// Needs a spare core: 4+ vCPUs.
+    pub hot_core: Option<usize>,
+    /// `PK_EG_HOT_SPIN=yes`: that thread never sleeps (one busy core, no wake-up delay).
+    pub hot_spin: bool,
     /// Sim: Polymarket's hold on taker orders (not measurable by post-only probes).
     pub taker_hold_ms: i64,
     /// Sim: seconds between order-path probes (0 = no probes).
@@ -229,6 +235,14 @@ pub struct KgConfig {
     pub exit_retry_ms: i64,
     /// The coins the rule trades (`PK_EG_KG_ASSETS`; none = every feed coin).
     pub assets: Option<Vec<String>>,
+    /// `PK_EG_KG_SIGNER=direct`: sign live orders with pk-exec's
+    /// `DirectSigner` (~0.1 ms) for tokens that pass its parity check at
+    /// warm-up; `sdk` (the default): the SDK's builder (~2 ms warm).
+    pub direct_sign: bool,
+    /// `PK_EG_KG_SEND=fast`: live entries go out on pk-exec's `FastSender`
+    /// (warm HTTP/1.1 connections, the request built in full and written on
+    /// the calling thread); `h2` (the default): the shared HTTP/2 client.
+    pub fast_send: bool,
 }
 
 impl Config {
@@ -342,6 +356,16 @@ impl Config {
                 exit_ticks: e.int("PK_EG_KG_EXIT_TICKS", 3)? as u32,
                 exit_max_loss: e.num("PK_EG_KG_EXIT_MAX_LOSS", 0.10)?,
                 exit_retry_ms: e.int("PK_EG_KG_EXIT_RETRY_MS", 10_000)?,
+                direct_sign: match e.or("PK_EG_KG_SIGNER", "sdk").to_lowercase().as_str() {
+                    "direct" => true,
+                    "sdk" => false,
+                    other => anyhow::bail!("PK_EG_KG_SIGNER={other}: sdk or direct"),
+                },
+                fast_send: match e.or("PK_EG_KG_SEND", "h2").to_lowercase().as_str() {
+                    "fast" => true,
+                    "h2" => false,
+                    other => anyhow::bail!("PK_EG_KG_SEND={other}: h2 or fast"),
+                },
                 assets: e
                     .get("PK_EG_KG_ASSETS")
                     .map(|v| v.split(',').map(|a| a.trim().to_uppercase()).filter(|a| !a.is_empty()).collect::<Vec<_>>())
@@ -381,6 +405,11 @@ impl Config {
                 Some(v) => anyhow::bail!("PK_EG_ENFORCE_HALT={v} is not yes or no"),
             },
             max_poly_silence_ms: e.int("PK_EG_MAX_POLY_SILENCE_MS", 2_000)?,
+            hot_core: match e.get("PK_EG_HOT_CORE") {
+                Some(v) if !v.trim().is_empty() => Some(v.trim().parse().map_err(|_| anyhow::anyhow!("PK_EG_HOT_CORE={v}: a core number"))?),
+                _ => None,
+            },
+            hot_spin: matches!(e.or("PK_EG_HOT_SPIN", "no").to_lowercase().as_str(), "yes" | "true" | "1" | "on"),
             max_book_age_ms: e.int("PK_EG_MAX_BOOK_AGE_MS", 10_000)?,
             grid_from_s: e.int("PK_EG_GRID_FROM_S", 90)?,
             state_dir,

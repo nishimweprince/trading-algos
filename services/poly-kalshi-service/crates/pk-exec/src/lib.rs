@@ -17,6 +17,7 @@
 pub mod auth;
 pub mod clob;
 pub mod fast;
+pub mod fastsign;
 pub mod gamma;
 pub mod latency;
 pub mod limitless;
@@ -36,5 +37,6 @@ pub use live::{Executed, LiveExec, LiveLimits};
 pub use probe::{Probe, ProbeLimits};
 pub use redeem::{CtfRedeemer, Redeem, RedeemReceipt};
 pub use relayer::{RelayerConfig, WalletRedeemer};
+pub use fastsign::DirectSigner;
 pub use signing::{OrderSigner, OrderSpec, SdkSigner, Side, SignedBody, Tif, WalletConfig};
 pub use transport::{WarmConfig, WarmHttp};

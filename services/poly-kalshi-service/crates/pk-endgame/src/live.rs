@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use pk_exec::presign::PresignCache;
 use pk_exec::{
-    ClobExec, CtfRedeemer, LiveExec, LiveLimits, RelayerConfig, SdkSigner, Top, WalletConfig, WalletRedeemer, WarmConfig,
-    WarmHttp,
+    ClobExec, CtfRedeemer, DirectSigner, FastReply, FastSender, LiveExec, LiveLimits, OrderSigner, OrderSpec, RawReply, RelayerConfig, SdkSigner, Side,
+    Tif, Top,
+    WalletConfig, WalletRedeemer, WarmConfig, WarmHttp,
 };
 use parking_lot::Mutex;
 use rust_decimal::Decimal;
@@ -170,15 +171,27 @@ impl SimExec {
 /// IOC hedges on Kalshi (epoch 6) or FAK sells into the bids (the live exit,
 /// epoch 7). No redeemer: Polymarket redeems settled winners itself.
 pub struct KgExec {
-    pub live: LiveExec<SdkSigner>,
-    pub clob: Arc<ClobExec<SdkSigner>>,
+    pub live: LiveExec<DirectSigner>,
+    pub clob: Arc<ClobExec<DirectSigner>>,
     pub signature_type: u8,
+    /// `PK_EG_KG_SIGNER=direct`: warm tokens for the direct signer.
+    direct: bool,
     /// Only when hedging (`PK_EG_KG_HEDGE=yes`).
     pub kalshi: Option<crate::kalshi_trade::KalshiTrader>,
     /// Each token's tick and minimum order size, read once (at discovery) so
     /// an entry need not look at the book over REST before it sends.
     meta: Mutex<HashMap<String, (Decimal, Decimal)>>,
+    /// `PK_EG_KG_SEND=fast`: entries on warm HTTP/1.1 connections, and the
+    /// entries waiting for their reply (by tag).
+    fast: Option<Arc<FastSender>>,
+    waiting: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<FastReply>>>>,
+    next_tag: std::sync::atomic::AtomicU64,
 }
+
+/// FastSender connections for live entries (one entry at a time per connection).
+const FAST_CONNS: usize = 2;
+/// Longest wait for a fast entry's reply before it is given up as an error.
+const FAST_REPLY_WAIT: Duration = Duration::from_secs(10);
 
 /// Between two tries of a live exit's sell.
 const EXIT_RETRY_GAP: Duration = Duration::from_millis(500);
@@ -191,8 +204,8 @@ impl KgExec {
             funder: cfg.funder.clone(),
             signature_type: cfg.signature_type,
         };
-        let signer = Arc::new(SdkSigner::connect(&wallet).await?);
-        tracing::warn!(address = %signer.address(), "kg LIVE: Polymarket order path authenticated");
+        let signer = Arc::new(DirectSigner::new(SdkSigner::connect(&wallet).await?));
+        tracing::warn!(address = %signer.address(), direct = cfg.kg.direct_sign, "kg LIVE: Polymarket order path authenticated");
         let http = WarmHttp::connect(WarmConfig::new(wallet.clob_url.parse()?)).await?;
         http.spawn_maintenance();
         let clob = Arc::new(ClobExec::new(http, signer, PresignCache::new(Duration::from_secs(10), 64)));
@@ -211,14 +224,61 @@ impl KgExec {
         } else {
             None
         };
-        Ok(Self { live, clob, signature_type: cfg.signature_type, kalshi, meta: Mutex::new(HashMap::new()) })
+        let waiting: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<FastReply>>>> = Arc::default();
+        let fast = if cfg.kg.fast_send {
+            let w = waiting.clone();
+            let on_reply: pk_exec::fast::OnReply = Arc::new(move |r: FastReply| {
+                if let Some(tx) = w.lock().remove(&r.tag) {
+                    let _ = tx.send(r);
+                }
+            });
+            let s = FastSender::start(&wallet.clob_url, FAST_CONNS, on_reply)?;
+            tracing::warn!(conns = FAST_CONNS, "kg LIVE: entries on the fast sender (HTTP/1.1)");
+            Some(s)
+        } else {
+            None
+        };
+        Ok(Self {
+            live,
+            clob,
+            signature_type: cfg.signature_type,
+            direct: cfg.kg.direct_sign,
+            kalshi,
+            meta: Mutex::new(HashMap::new()),
+            fast,
+            waiting,
+            next_tag: std::sync::atomic::AtomicU64::new(1),
+        })
     }
 
-    /// Reads and keeps `token`'s tick and minimum size (one REST look).
-    pub async fn warm(&self, token: &str) -> anyhow::Result<()> {
+    /// Reads and keeps `token`'s tick and minimum size (one REST look), then
+    /// signs one throwaway order (never sent) so the SDK's own per-token
+    /// lookups are cached before a real order needs them: cold, the first
+    /// signature of a token took 78–98 ms (epoch 7, 2026-12-06); warm, ~2 ms.
+    /// Returns the throwaway signature's time. With the direct signer the
+    /// warm-up is its own: the SDK's throwaway against its parity check; a
+    /// token that fails it stays on the SDK (warmed all the same).
+    pub async fn warm(&self, token: &str) -> anyhow::Result<Duration> {
         let top = self.clob.top(token).await?;
         self.meta.lock().insert(token.to_owned(), (top.tick, top.min_size));
-        Ok(())
+        if self.direct {
+            let t0 = Instant::now();
+            match self.clob.signer.warm(token, top.min_size).await {
+                Ok(()) => return Ok(t0.elapsed()),
+                Err(e) => tracing::error!(token, error = %format!("{e:#}"), "kg_direct_sign_refused"),
+            }
+        }
+        let spec = OrderSpec {
+            token: token.to_owned(),
+            side: Side::Buy,
+            price: top.tick,
+            size: top.min_size.max(Decimal::ONE),
+            tif: Tif::Fak,
+            post_only: false,
+        };
+        let t0 = Instant::now();
+        self.clob.signer.sdk_sign(&spec).await?;
+        Ok(t0.elapsed())
     }
 
     /// The live exit: FAK sells of `shares` `ticks` under the best bid, never
@@ -300,6 +360,7 @@ impl KgExec {
         let t0 = Instant::now();
         let start_ns = crate::now_ns();
         let kept = self.meta.lock().get(token).copied();
+        let direct = self.clob.signer.is_warm(token);
         let (top, fast) = match kept {
             Some((tick, min_size)) => (Top { best_bid: None, best_ask: Some(dec(ask, 3)), tick, min_size }, true),
             None => match self.clob.top(token).await {
@@ -312,9 +373,17 @@ impl KgExec {
                 }
             },
         };
-        let ex = self.live.enter(token, dec(limit, 3), dec(shares, 2), &top, t0).await;
+        let fast_ex = match &self.fast {
+            Some(sender) => self.enter_fast(sender, token, dec(limit, 3), dec(shares, 2), &top, t0).await,
+            None => None,
+        };
+        let wire = if fast_ex.is_some() { "fast" } else { "h2" };
+        let (ex, fast_sign_us) = match fast_ex {
+            Some((ex, sign_us)) => (ex, Some(sign_us)),
+            None => (self.live.enter(token, dec(limit, 3), dec(shares, 2), &top, t0).await, None),
+        };
         let rec = ex.records.last();
-        let (write_us, sign_us) = (rec.map(|r| r.decision_to_write_us), rec.map(|r| r.sign_us));
+        let (write_us, sign_us) = (rec.map(|r| r.decision_to_write_us), fast_sign_us.or(rec.map(|r| r.sign_us)));
         let (error, note) = match ex.error.or(ex.refused) {
             Some(e) if fak_unmatched(&e) => (None, Some("no match".to_owned())),
             e => (e, None),
@@ -330,8 +399,68 @@ impl KgExec {
             write_us: write_us.filter(|&w| w > 0),
             sign_us,
             fast,
+            direct: Some(direct),
+            wire: Some(wire),
             ..Default::default()
         }
+    }
+
+    /// A live entry on the fast sender: the spec as [`LiveExec::enter`]
+    /// makes it, signed, the whole request built, written on this thread on
+    /// an idle warm connection; its reply then goes through the same
+    /// acknowledgement and result code as the HTTP/2 path. `None` (nothing
+    /// sent) when no connection is idle or the order cannot be built: the
+    /// caller sends it the usual way. Returns the result and the signing µs.
+    async fn enter_fast(
+        &self,
+        sender: &FastSender,
+        token: &str,
+        limit: Decimal,
+        shares: Decimal,
+        top: &Top,
+        t0: Instant,
+    ) -> Option<(pk_exec::Executed, u64)> {
+        let spec = pk_exec::live::entry_spec(token, limit, shares, top, &self.live.limits).ok()?;
+        let signer = &self.clob.signer;
+        let t_sign = Instant::now();
+        let signed = match signer.sign_now(&spec) {
+            Some(r) => r.ok()?,
+            None => signer.sdk_sign(&spec).await.ok()?,
+        };
+        let sign_us = t_sign.elapsed().as_micros() as u64;
+        let unix_s = pk_exec::clob::wall_ns() / 1_000_000_000;
+        let request = pk_exec::fast::post_order_request(sender.host(), signer.creds(), &signed.body, unix_s);
+        let tag = self.next_tag.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.waiting.lock().insert(tag, tx);
+        let t_ns = pk_exec::clob::wall_ns();
+        let t_written = match sender.send(tag, &request) {
+            Ok(t) => t,
+            Err(e) => {
+                self.waiting.lock().remove(&tag);
+                tracing::warn!(error = %e, "kg_fast_send_fallback");
+                return None;
+            }
+        };
+        let reply = match tokio::time::timeout(FAST_REPLY_WAIT, rx).await {
+            Ok(Ok(r)) => r,
+            _ => {
+                self.waiting.lock().remove(&tag);
+                FastReply {
+                    tag,
+                    t_written,
+                    t_reply: Instant::now(),
+                    status: 0,
+                    body: Vec::new(),
+                    error: Some("no reply".into()),
+                }
+            }
+        };
+        let us = |d: Duration| d.as_micros() as u64;
+        let raw = RawReply { status: reply.status, body: reply.body, error: reply.error };
+        let times = (us(t_written - t0), us(reply.t_reply.saturating_duration_since(t0)), us(reply.t_reply.saturating_duration_since(t_written)));
+        let (ack, timing) = self.clob.raw_post(&spec, t_ns, &raw, times);
+        Some((self.live.finish_post(&spec, ack, timing).await, sign_us))
     }
 
     pub async fn cash(&self) -> anyhow::Result<f64> {

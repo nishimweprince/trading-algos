@@ -247,6 +247,10 @@ pub struct LiveResult {
     pub sign_us: Option<u64>,
     /// The order was priced from the engine's book (no REST look first).
     pub fast: bool,
+    /// Signed by the direct signer (else the SDK's builder).
+    pub direct: Option<bool>,
+    /// The connection the entry went out on: "fast" (FastSender) or "h2".
+    pub wire: Option<&'static str>,
 }
 
 /// One Kalshi market's book: YES bids and NO bids (a NO bid at p is a YES ask at 1 − p).
@@ -409,6 +413,10 @@ pub struct Engine {
     kg_inflight: HashMap<u64, kgap::KgOrder>,
     /// Live Kalshi lead: orders and hedges to send.
     kg_actions: Vec<Action>,
+    /// Kalshi lead: decisions whose bookkeeping waits for their dispatch.
+    kg_post: Vec<kgap::KgPost>,
+    /// Live Kalshi lead: the arrival of the Kalshi frame behind each order in flight.
+    kg_frame_ns: HashMap<u64, i64>,
     /// Live Kalshi lead: Polymarket order errors in a row.
     kg_pm_errors: u32,
     study_pending: Vec<study::StudyOrder>,
@@ -509,6 +517,8 @@ impl Engine {
             kg_pending: Vec::new(),
             kg_inflight: HashMap::new(),
             kg_actions: Vec::new(),
+            kg_post: Vec::new(),
+            kg_frame_ns: HashMap::new(),
             kg_pm_errors: 0,
             study_pending: Vec::new(),
             study_used: HashMap::new(),
@@ -624,6 +634,7 @@ impl Engine {
 
     /// The journal records written since the last call.
     pub fn take_records(&mut self) -> Vec<Value> {
+        self.finish_kg();
         std::mem::take(&mut self.records)
     }
 
@@ -734,7 +745,11 @@ impl Engine {
         let m = f.msg.as_ref()?;
         let ticker = m.market_ticker.as_ref().map(|t| t.as_str())?;
         let (asset, _) = *self.kowner.get(ticker)?;
-        let b = self.kbooks.entry(ticker.to_owned()).or_default();
+        // No key allocation for a book already held (every delta).
+        if !self.kbooks.contains_key(ticker) {
+            self.kbooks.insert(ticker.to_owned(), KBook::default());
+        }
+        let Some(b) = self.kbooks.get_mut(ticker) else { return None };
         match f.kind.as_deref() {
             Some("orderbook_snapshot") => {
                 b.yes = m.levels(true).into_iter().filter(|l| l.1 > 0.0).map(|(p, q)| (px_key(p), q)).collect();
@@ -970,6 +985,7 @@ impl Engine {
 
     /// One clock step: closes, the closing-stretch grid, entries, paper fills.
     pub fn tick(&mut self, t_ns: i64) -> Vec<Action> {
+        self.finish_kg();
         self.carry_spot(t_ns);
         let mut actions = Vec::new();
         let now_s = t_ns / NS;
@@ -2626,6 +2642,63 @@ mod tests {
         e.on_kg_live(id, LiveResult { shares, usd: shares * 0.53, ..Default::default() }, fill_t);
         assert!(e.take_kg_actions().is_empty(), "no Kalshi hedge with PK_EG_KG_HEDGE=no");
         (id, shares, fill_t)
+    }
+
+    /// Not a pass/fail on speed beyond a loose bound: prints the decision
+    /// path's cost (`cargo test --release -p pk-endgame kg_decision_path -- --nocapture`).
+    #[test]
+    fn kg_decision_path_timing() {
+        let t = (OPEN + 300) * NS;
+        // A firing decision: Kalshi frame → evaluate → the order handed over (fresh engines).
+        let n = 200;
+        let mut es: Vec<Engine> = (0..n)
+            .map(|_| {
+                let mut e = kg_exit_engine(&[]);
+                e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+                e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+                e
+            })
+            .collect();
+        let frame = kalshi_frame(0.59, 0.61);
+        let t0 = std::time::Instant::now();
+        for e in &mut es {
+            e.on_kalshi(&frame, t);
+            e.evaluate_kg(0, t, "kalshi");
+            std::hint::black_box(e.take_kg_actions());
+        }
+        let fire = t0.elapsed() / n;
+        // The usual frame: Kalshi agrees with the book (no edge), nothing sent.
+        let e = &mut es[0];
+        let quiet = kalshi_frame(0.52, 0.54);
+        let m = 2_000;
+        let t0 = std::time::Instant::now();
+        for k in 0..m {
+            e.on_kalshi(&quiet, t + i64::from(k));
+            e.evaluate_kg(0, t + i64::from(k), "kalshi");
+        }
+        let quiet_t = t0.elapsed() / m as u32;
+        eprintln!("kg decision path: firing {fire:?}, quiet frame {quiet_t:?}");
+        assert!(fire.as_micros() < 500 && quiet_t.as_micros() < 200, "{fire:?} {quiet_t:?}");
+    }
+
+    #[test]
+    fn the_live_order_is_out_before_the_decision_bookkeeping() {
+        let mut e = kg_exit_engine(&[]);
+        let t = (OPEN + 300) * NS;
+        e.on_kalshi(&kalshi_frame(0.59, 0.61), t - 2_000);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), t);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), t);
+        let _ = std::mem::take(&mut e.records);
+        e.evaluate_kg(0, t, "kalshi");
+        assert!(matches!(e.take_kg_actions()[..], [Action::KgEnter { .. }]));
+        // Nothing journaled, studied or shadowed yet: that waits for finish_kg.
+        assert!(e.records.is_empty() && e.kg_pending.is_empty() && e.study_pending.is_empty());
+        e.finish_kg();
+        let d = kinds(&e.records, "kg_decision");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0]["frame_to_decision_us"], 2);
+        assert_eq!(e.kg_pending.len(), 1, "the ask3 shadow");
+        assert!(!e.study_pending.is_empty(), "the sizing study");
     }
 
     #[test]

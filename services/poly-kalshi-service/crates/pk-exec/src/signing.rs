@@ -123,9 +123,14 @@ pub fn is_v2_position_id(id: U256) -> bool {
     (id & mask).is_zero()
 }
 
-impl OrderSigner for SdkSigner {
-    async fn sign(&self, spec: &OrderSpec) -> anyhow::Result<SignedBody> {
-        let t0 = Instant::now();
+impl SdkSigner {
+    /// The SDK's client and key, for [`crate::fastsign::DirectSigner`].
+    pub(crate) fn sdk(&self) -> (&Client<Authenticated<Normal>>, &PrivateKeySigner) {
+        (&self.client, &self.signer)
+    }
+
+    /// The SDK's order for `spec`, built (its per-token lookups cached) but not signed.
+    pub(crate) async fn signable(&self, spec: &OrderSpec) -> anyhow::Result<polymarket_client_sdk_v2::clob::types::SignableOrder> {
         let id = U256::from_str(&spec.token)?;
         let builder = self.client.limit_order();
         // Protocol-v2 position ids (e.g. the crypto up/down markets) settle on Exchange V3 and
@@ -147,6 +152,14 @@ impl OrderSigner for SdkSigner {
             .post_only(spec.post_only)
             .build()
             .await?;
+        Ok(signable)
+    }
+}
+
+impl OrderSigner for SdkSigner {
+    async fn sign(&self, spec: &OrderSpec) -> anyhow::Result<SignedBody> {
+        let t0 = Instant::now();
+        let signable = self.signable(spec).await?;
         let signed = self.client.sign(&self.signer, signable).await?;
         let body = serde_json::to_vec(&signed)?;
         Ok(SignedBody { spec: spec.clone(), body, signed_at: Instant::now(), sign_time: t0.elapsed() })
