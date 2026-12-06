@@ -30,7 +30,10 @@ pub struct QuoteInputs<'a> {
     pub widen_bps: f64,
     pub best_bid: Option<f64>,
     pub best_ask: Option<f64>,
-    /// Our own resting best prices (so the join rule never joins ourselves).
+    /// Our own resting best prices. Not used by the join rule: an order already
+    /// at the touch stays there. (Skipping our own price made the target drop
+    /// back to `r·(1−h)` while we sat at the touch, then rejoin on the next
+    /// tick: a requote every ~400 ms that ate the request budget, 12-06.)
     pub own_bid: Option<f64>,
     pub own_ask: Option<f64>,
     pub inst: &'a Instrument,
@@ -108,7 +111,6 @@ pub fn quote(q: &QuoteInputs) -> Target {
             if i == 0
                 && p.join_touch
                 && let Some(bb) = q.best_bid
-                && q.own_bid.is_none_or(|o| (o - bb).abs() > tick / 2.0)
                 && (bb - x_px) / bb * 1e4 <= p.join_bps
                 && bb > x_px
             {
@@ -141,7 +143,6 @@ pub fn quote(q: &QuoteInputs) -> Target {
             if i == 0
                 && p.join_touch
                 && let Some(ba) = q.best_ask
-                && q.own_ask.is_none_or(|o| (o - ba).abs() > tick / 2.0)
                 && (x_px - ba) / ba * 1e4 <= p.join_bps
                 && ba < x_px
             {
@@ -274,5 +275,22 @@ mod tests {
         let mut q = inputs(&inst, &p);
         q.sigma_bps = Some(5.0); // 5·√10 ≈ 15.8 bp
         assert!((half_spread_bps(&q) - 5.0 * 10f64.sqrt()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn join_touch_keeps_an_order_already_at_the_touch() {
+        let inst = Instrument::synthetic("SOL_USDC", "0.01", "0.01", "0.01");
+        let mut p = params();
+        p.join_touch = true;
+        p.join_bps = 1000.0;
+        let mut q = inputs(&inst, &p);
+        let first = quote(&q);
+        q.own_bid = first.bids.first().map(|(px, _)| px.to_f64().unwrap());
+        q.own_ask = first.asks.first().map(|(px, _)| px.to_f64().unwrap());
+        let again = quote(&q);
+        assert_eq!(first.bids[0].0.to_string(), "99.99");
+        assert_eq!(first.asks[0].0.to_string(), "100.01");
+        assert_eq!(again.bids, first.bids, "our own order at the touch must not move away");
+        assert_eq!(again.asks, first.asks);
     }
 }

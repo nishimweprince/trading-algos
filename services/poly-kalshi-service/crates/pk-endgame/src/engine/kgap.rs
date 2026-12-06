@@ -378,7 +378,7 @@ impl Engine {
             variant: "",
         };
         if live {
-            self.kg_actions.push(Action::KgEnter { id, asset: w.asset.clone(), token: order.token.clone(), limit, shares });
+            self.kg_actions.push(Action::KgEnter { id, asset: w.asset.clone(), token: order.token.clone(), limit, shares, ask });
             self.kg_inflight.insert(id, order);
         } else {
             self.kg_pending.push(order);
@@ -512,6 +512,10 @@ impl Engine {
                           "mode": "live", "limit": r4(o.limit), "shares": r4(r.shares), "usd": r4(r.usd), "fee": r6(fee),
                           "avg": if r.shares > 0.0 { r4(r.usd / r.shares) } else { Value::Null },
                           "order_id": r.order_id, "error": r.error, "note": r.note, "ack_us": r.ack_us,
+                          // Decision → order path pickup → bytes on the wire (µs).
+                          "dispatch_us": r.start_ns.map(|s| (s - o.decision_ns) / 1_000),
+                          "write_us": r.write_us, "sign_us": r.sign_us, "fast": r.fast,
+                          "to_send_us": r.start_ns.zip(r.write_us).map(|(s, w)| (s - o.decision_ns) / 1_000 + w as i64),
                           "held_ms": (t_ns - o.decision_ns) / 1_000_000, "epoch": self.cfg.epoch, "variant": ""});
         if r.error.is_some() && r.shares <= 1e-9 {
             self.kg_pm_errors += 1;

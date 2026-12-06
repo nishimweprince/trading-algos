@@ -280,8 +280,8 @@ impl App {
         let app = self.clone();
         tokio::spawn(async move {
             match a {
-                Action::KgEnter { id, asset, token, limit, shares } => {
-                    let r = kx.enter(&token, limit, shares).await;
+                Action::KgEnter { id, asset, token, limit, shares, ask } => {
+                    let r = kx.enter(&token, limit, shares, ask).await;
                     tracing::warn!(id, asset, shares = r.shares, usd = r.usd, error = ?r.error, "kg_live_ack");
                     let next = {
                         let mut e = app.engine.lock();
@@ -326,7 +326,19 @@ impl App {
                 }
                 match self.discovery.poly_market(asset, o).await {
                     Ok(Some(m)) => match window_info(asset, o, &m) {
-                        Ok(w) => self.engine.lock().set_window(w, now_ns()),
+                        Ok(w) => {
+                            if let Some(kx) = self.kg_exec.clone() {
+                                let tokens = [w.up_token.clone(), w.down_token.clone()];
+                                tokio::spawn(async move {
+                                    for t in tokens {
+                                        if let Err(e) = kx.warm(&t).await {
+                                            tracing::warn!(token = %t, error = %format!("{e:#}"), "kg_warm");
+                                        }
+                                    }
+                                });
+                            }
+                            self.engine.lock().set_window(w, now_ns())
+                        }
                         Err(e) => tracing::warn!(error = %e, "eg_window_parse"),
                     },
                     Ok(None) => {}
