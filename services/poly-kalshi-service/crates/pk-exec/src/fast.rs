@@ -266,6 +266,11 @@ impl FastSender {
         read.set_read_timeout(Some(READ_TIMEOUT))?;
         *c.live.lock() = Some(Live { tls, sock });
         *c.in_flight.lock() = None;
+        // Ping at once: the CLOB's edge (Cloudflare) closes a connection that
+        // has carried no request after ~15 s, but keeps a used one open (an
+        // idle used one lived 120 s+ from Dublin, 2026-12-06). Marked as idle
+        // for KEEPALIVE, the reader's next read timeout sends the first ping.
+        *c.last_used.lock() = Instant::now().checked_sub(KEEPALIVE).unwrap_or_else(Instant::now);
         c.busy.store(false, Ordering::Release);
         c.up.store(true, Ordering::Release);
         Ok(read)
