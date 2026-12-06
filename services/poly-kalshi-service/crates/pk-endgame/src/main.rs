@@ -331,8 +331,9 @@ impl App {
                                 let tokens = [w.up_token.clone(), w.down_token.clone()];
                                 tokio::spawn(async move {
                                     for t in tokens {
-                                        if let Err(e) = kx.warm(&t).await {
-                                            tracing::warn!(token = %t, error = %format!("{e:#}"), "kg_warm");
+                                        match kx.warm(&t).await {
+                                            Ok(d) => tracing::info!(token = %t, sign_ms = d.as_secs_f64() * 1e3, "kg_warm"),
+                                            Err(e) => tracing::warn!(token = %t, error = %format!("{e:#}"), "kg_warm"),
                                         }
                                     }
                                 });

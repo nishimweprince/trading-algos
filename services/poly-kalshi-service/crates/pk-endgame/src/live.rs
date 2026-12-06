@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use pk_exec::presign::PresignCache;
 use pk_exec::{
-    ClobExec, CtfRedeemer, LiveExec, LiveLimits, RelayerConfig, SdkSigner, Top, WalletConfig, WalletRedeemer, WarmConfig,
-    WarmHttp,
+    ClobExec, CtfRedeemer, LiveExec, LiveLimits, OrderSigner, OrderSpec, RelayerConfig, SdkSigner, Side, Tif, Top,
+    WalletConfig, WalletRedeemer, WarmConfig, WarmHttp,
 };
 use parking_lot::Mutex;
 use rust_decimal::Decimal;
@@ -214,11 +214,25 @@ impl KgExec {
         Ok(Self { live, clob, signature_type: cfg.signature_type, kalshi, meta: Mutex::new(HashMap::new()) })
     }
 
-    /// Reads and keeps `token`'s tick and minimum size (one REST look).
-    pub async fn warm(&self, token: &str) -> anyhow::Result<()> {
+    /// Reads and keeps `token`'s tick and minimum size (one REST look), then
+    /// signs one throwaway order (never sent) so the SDK's own per-token
+    /// lookups are cached before a real order needs them: cold, the first
+    /// signature of a token took 78–98 ms (epoch 7, 2026-12-06); warm, ~2 ms.
+    /// Returns the throwaway signature's time.
+    pub async fn warm(&self, token: &str) -> anyhow::Result<Duration> {
         let top = self.clob.top(token).await?;
         self.meta.lock().insert(token.to_owned(), (top.tick, top.min_size));
-        Ok(())
+        let spec = OrderSpec {
+            token: token.to_owned(),
+            side: Side::Buy,
+            price: top.tick,
+            size: top.min_size.max(Decimal::ONE),
+            tif: Tif::Fak,
+            post_only: false,
+        };
+        let t0 = Instant::now();
+        self.clob.signer.sign(&spec).await?;
+        Ok(t0.elapsed())
     }
 
     /// The live exit: FAK sells of `shares` `ticks` under the best bid, never
