@@ -229,6 +229,10 @@ pub struct KgConfig {
     pub exit_retry_ms: i64,
     /// The coins the rule trades (`PK_EG_KG_ASSETS`; none = every feed coin).
     pub assets: Option<Vec<String>>,
+    /// `PK_EG_KG_SIGNER=direct`: sign live orders with pk-exec's
+    /// `DirectSigner` (~0.1 ms) for tokens that pass its parity check at
+    /// warm-up; `sdk` (the default): the SDK's builder (~2 ms warm).
+    pub direct_sign: bool,
 }
 
 impl Config {
@@ -342,6 +346,11 @@ impl Config {
                 exit_ticks: e.int("PK_EG_KG_EXIT_TICKS", 3)? as u32,
                 exit_max_loss: e.num("PK_EG_KG_EXIT_MAX_LOSS", 0.10)?,
                 exit_retry_ms: e.int("PK_EG_KG_EXIT_RETRY_MS", 10_000)?,
+                direct_sign: match e.or("PK_EG_KG_SIGNER", "sdk").to_lowercase().as_str() {
+                    "direct" => true,
+                    "sdk" => false,
+                    other => anyhow::bail!("PK_EG_KG_SIGNER={other}: sdk or direct"),
+                },
                 assets: e
                     .get("PK_EG_KG_ASSETS")
                     .map(|v| v.split(',').map(|a| a.trim().to_uppercase()).filter(|a| !a.is_empty()).collect::<Vec<_>>())

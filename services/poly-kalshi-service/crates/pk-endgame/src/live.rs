@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use pk_exec::presign::PresignCache;
 use pk_exec::{
-    ClobExec, CtfRedeemer, LiveExec, LiveLimits, OrderSigner, OrderSpec, RelayerConfig, SdkSigner, Side, Tif, Top,
+    ClobExec, CtfRedeemer, DirectSigner, LiveExec, LiveLimits, OrderSpec, RelayerConfig, SdkSigner, Side,
+    Tif, Top,
     WalletConfig, WalletRedeemer, WarmConfig, WarmHttp,
 };
 use parking_lot::Mutex;
@@ -170,9 +171,11 @@ impl SimExec {
 /// IOC hedges on Kalshi (epoch 6) or FAK sells into the bids (the live exit,
 /// epoch 7). No redeemer: Polymarket redeems settled winners itself.
 pub struct KgExec {
-    pub live: LiveExec<SdkSigner>,
-    pub clob: Arc<ClobExec<SdkSigner>>,
+    pub live: LiveExec<DirectSigner>,
+    pub clob: Arc<ClobExec<DirectSigner>>,
     pub signature_type: u8,
+    /// `PK_EG_KG_SIGNER=direct`: warm tokens for the direct signer.
+    direct: bool,
     /// Only when hedging (`PK_EG_KG_HEDGE=yes`).
     pub kalshi: Option<crate::kalshi_trade::KalshiTrader>,
     /// Each token's tick and minimum order size, read once (at discovery) so
@@ -191,8 +194,8 @@ impl KgExec {
             funder: cfg.funder.clone(),
             signature_type: cfg.signature_type,
         };
-        let signer = Arc::new(SdkSigner::connect(&wallet).await?);
-        tracing::warn!(address = %signer.address(), "kg LIVE: Polymarket order path authenticated");
+        let signer = Arc::new(DirectSigner::new(SdkSigner::connect(&wallet).await?));
+        tracing::warn!(address = %signer.address(), direct = cfg.kg.direct_sign, "kg LIVE: Polymarket order path authenticated");
         let http = WarmHttp::connect(WarmConfig::new(wallet.clob_url.parse()?)).await?;
         http.spawn_maintenance();
         let clob = Arc::new(ClobExec::new(http, signer, PresignCache::new(Duration::from_secs(10), 64)));
@@ -211,17 +214,33 @@ impl KgExec {
         } else {
             None
         };
-        Ok(Self { live, clob, signature_type: cfg.signature_type, kalshi, meta: Mutex::new(HashMap::new()) })
+        Ok(Self {
+            live,
+            clob,
+            signature_type: cfg.signature_type,
+            direct: cfg.kg.direct_sign,
+            kalshi,
+            meta: Mutex::new(HashMap::new()),
+        })
     }
 
     /// Reads and keeps `token`'s tick and minimum size (one REST look), then
     /// signs one throwaway order (never sent) so the SDK's own per-token
     /// lookups are cached before a real order needs them: cold, the first
     /// signature of a token took 78–98 ms (epoch 7, 2026-12-06); warm, ~2 ms.
-    /// Returns the throwaway signature's time.
+    /// Returns the throwaway signature's time. With the direct signer the
+    /// warm-up is its own: the SDK's throwaway against its parity check; a
+    /// token that fails it stays on the SDK (warmed all the same).
     pub async fn warm(&self, token: &str) -> anyhow::Result<Duration> {
         let top = self.clob.top(token).await?;
         self.meta.lock().insert(token.to_owned(), (top.tick, top.min_size));
+        if self.direct {
+            let t0 = Instant::now();
+            match self.clob.signer.warm(token, top.min_size).await {
+                Ok(()) => return Ok(t0.elapsed()),
+                Err(e) => tracing::error!(token, error = %format!("{e:#}"), "kg_direct_sign_refused"),
+            }
+        }
         let spec = OrderSpec {
             token: token.to_owned(),
             side: Side::Buy,
@@ -231,7 +250,7 @@ impl KgExec {
             post_only: false,
         };
         let t0 = Instant::now();
-        self.clob.signer.sign(&spec).await?;
+        self.clob.signer.sdk_sign(&spec).await?;
         Ok(t0.elapsed())
     }
 
@@ -314,6 +333,7 @@ impl KgExec {
         let t0 = Instant::now();
         let start_ns = crate::now_ns();
         let kept = self.meta.lock().get(token).copied();
+        let direct = self.clob.signer.is_warm(token);
         let (top, fast) = match kept {
             Some((tick, min_size)) => (Top { best_bid: None, best_ask: Some(dec(ask, 3)), tick, min_size }, true),
             None => match self.clob.top(token).await {
@@ -344,6 +364,7 @@ impl KgExec {
             write_us: write_us.filter(|&w| w > 0),
             sign_us,
             fast,
+            direct: Some(direct),
             ..Default::default()
         }
     }

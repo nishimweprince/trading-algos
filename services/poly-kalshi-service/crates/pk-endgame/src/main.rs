@@ -653,6 +653,30 @@ async fn check_kg(cfg: Config) -> anyhow::Result<()> {
         cfg.kg.assets, cfg.kg.size, cfg.kg.trade_usd, cfg.kg.max_open_cost_usd, cfg.kg.day_loss_usd
     );
     anyhow::ensure!(cash >= cfg.kg.trade_usd, "cash {cash:.2} is under PK_EG_KG_TRADE_USD");
+    if cfg.kg.direct_sign {
+        // The direct signer against the SDK on this window's BTC tokens: signed
+        // here, never sent.
+        let discovery = Discovery::new(&cfg.gamma_url, &cfg.kalshi_rest_url);
+        let now = now_ns() / NS;
+        let open = now - now.rem_euclid(WINDOW_S);
+        let m = discovery.poly_market("BTC", open).await?.ok_or_else(|| anyhow::anyhow!("no BTC window at {open}"))?;
+        let w = window_info("BTC", open, &m)?;
+        for token in [&w.up_token, &w.down_token] {
+            let warm = kx.warm(token).await?;
+            anyhow::ensure!(kx.clob.signer.is_warm(token), "{token}: the direct signer failed its parity check (see the log)");
+            let spec = pk_exec::OrderSpec {
+                token: token.clone(),
+                side: pk_exec::Side::Buy,
+                price: rust_decimal::Decimal::new(50, 2),
+                size: rust_decimal::Decimal::new(5, 0),
+                tif: pk_exec::Tif::Fak,
+                post_only: false,
+            };
+            let sdk = kx.clob.signer.sdk_sign(&spec).await?.sign_time;
+            let direct = kx.clob.signer.sign_now(&spec).ok_or_else(|| anyhow::anyhow!("not warm"))??.sign_time;
+            println!("direct signer: {}… parity OK (warm {warm:?}); a FAK signs in {direct:?} direct vs {sdk:?} SDK", &token[..12]);
+        }
+    }
     Ok(())
 }
 

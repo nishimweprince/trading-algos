@@ -247,6 +247,8 @@ pub struct LiveResult {
     pub sign_us: Option<u64>,
     /// The order was priced from the engine's book (no REST look first).
     pub fast: bool,
+    /// Signed by the direct signer (else the SDK's builder).
+    pub direct: Option<bool>,
 }
 
 /// One Kalshi market's book: YES bids and NO bids (a NO bid at p is a YES ask at 1 − p).
