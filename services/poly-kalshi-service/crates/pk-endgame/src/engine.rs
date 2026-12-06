@@ -260,6 +260,10 @@ struct KBook {
     no: BTreeMap<i32, f64>,
     snapshot: bool,
     last_ns: i64,
+    /// Spot when this book last changed: each venue's mid (0 = not fresh) and
+    /// the model's price (the spot-lead shadow's anchor).
+    spot_at: [f64; 2],
+    spot_model_at: f64,
 }
 
 /// Kalshi's quote on one window, YES side.
@@ -330,6 +334,10 @@ struct WinState {
     kg_entered: bool,
     kg_gate: Option<&'static str>,
     kg_best_edge: Option<f64>,
+    /// The spot-lead shadow, the same (its own: the two never block each other).
+    sl_entered: bool,
+    sl_gate: Option<&'static str>,
+    sl_best_edge: Option<f64>,
 }
 
 #[derive(Default, Serialize)]
@@ -745,6 +753,11 @@ impl Engine {
         let m = f.msg.as_ref()?;
         let ticker = m.market_ticker.as_ref().map(|t| t.as_str())?;
         let (asset, _) = *self.kowner.get(ticker)?;
+        let spot_at: [f64; 2] = std::array::from_fn(|j| {
+            let s = &self.spot[asset][j];
+            if s.last_ns > 0 && t_ns - s.last_ns <= SPOT_FRESH_NS { s.mid } else { 0.0 }
+        });
+        let spot_model_at = self.spot_price(asset, t_ns).map_or(0.0, |x| x.0);
         // No key allocation for a book already held (every delta).
         if !self.kbooks.contains_key(ticker) {
             self.kbooks.insert(ticker.to_owned(), KBook::default());
@@ -756,6 +769,7 @@ impl Engine {
                 b.no = m.levels(false).into_iter().filter(|l| l.1 > 0.0).map(|(p, q)| (px_key(p), q)).collect();
                 b.snapshot = true;
                 b.last_ns = t_ns;
+                (b.spot_at, b.spot_model_at) = (spot_at, spot_model_at);
             }
             Some("orderbook_delta") if b.snapshot => {
                 let (price, delta) = m.delta()?;
@@ -768,6 +782,7 @@ impl Engine {
                     side.remove(&k);
                 }
                 b.last_ns = t_ns;
+                (b.spot_at, b.spot_model_at) = (spot_at, spot_model_at);
             }
             _ => return None,
         }
@@ -1468,13 +1483,15 @@ impl Engine {
         ws.ours = ours;
         let (gate, best_edge, entries) = (ws.gate, ws.best_edge, ws.entries);
         let (kg_gate, kg_best_edge) = (ws.kg_gate, ws.kg_best_edge);
+        let (sl_gate, sl_best_edge) = (ws.sl_gate, ws.sl_best_edge);
         self.record(
             t_ns,
             "eg_close",
             json!({"asset": asset, "open": open, "k": k.map(|x| x.0), "k_n": k.map(|x| x.1),
                    "twap": c.map(|x| x.0), "twap_n": c.map(|x| x.1), "ours": ours,
                    "last_gate": gate, "best_edge": best_edge.map(r6), "entries": entries,
-                   "kg_gate": kg_gate, "kg_best_edge": kg_best_edge.map(r6), "epoch": self.cfg.epoch}),
+                   "kg_gate": kg_gate, "kg_best_edge": kg_best_edge.map(r6),
+                   "sl_gate": sl_gate, "sl_best_edge": sl_best_edge.map(r6), "epoch": self.cfg.epoch}),
         );
     }
 
@@ -2174,6 +2191,117 @@ mod tests {
         e.venue_last_ns[0] = late;
         e.tick(late);
         assert_eq!(e.series[0].last().unwrap().0, OPEN + 110);
+    }
+
+    /// A paper kg engine (the spot-lead shadow on) at OPEN + 300 s: 400 s of
+    /// Coinbase and Binance quotes around 100 (σ warmed), the opening average
+    /// set, Kalshi's book 0.52/0.54 anchored on that spot, books UP 0.52/0.53
+    /// and DN 0.46/0.48. Returns the engine and `now` (ns).
+    fn sl_engine(extra: &[(&str, &str)]) -> (Engine, i64) {
+        let mut v = vec![("PK_EG_KG", "yes"), ("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k"), ("PK_EG_STUDY", "no")];
+        v.extend_from_slice(extra);
+        let mut e = Engine::new(cfg_with(&v), Persisted::default());
+        e.set_window(window(), OPEN * NS);
+        let now_s = OPEN + 300;
+        for t in OPEN - 400..now_s {
+            let px = if t % 2 == 0 { 100.01 } else { 99.99 };
+            e.on_spot_frame("cb", &cb(px), t * NS + 100_000_000);
+            e.on_spot_frame("bn", &bn(px), t * NS + 100_000_000);
+            if t == OPEN + 5 {
+                e.tick(t * NS + 200_000_000);
+            }
+        }
+        let now = now_s * NS;
+        e.on_spot_frame("cb", &cb(100.0), now);
+        e.on_spot_frame("bn", &bn(100.0), now);
+        e.on_kalshi(&kalshi_frame(0.52, 0.54), now);
+        e.on_poly(&book_frame("UP", 0.52, 0.53, 100.0), now);
+        e.on_poly(&book_frame("DN", 0.46, 0.48, 100.0), now);
+        let _ = e.take_records();
+        (e, now)
+    }
+
+    fn sl_gate(e: &Engine) -> Option<&'static str> {
+        e.wstate.get(&(0, OPEN)).and_then(|w| w.sl_gate)
+    }
+
+    #[test]
+    fn the_spot_lead_shadow_buys_the_side_spot_moved_before_kalshi_did() {
+        let (mut e, now) = sl_engine(&[]);
+        // Binance jumps 15 bp; Kalshi (0.53 mid) and Polymarket (UP ask 0.53) have not moved.
+        let t = now + 200_000_000;
+        e.on_spot_frame("bn", &bn(100.15), t);
+        e.evaluate_kg(0, t, "kalshi");
+        e.evaluate_sl(0, t);
+        let recs = e.take_records();
+        assert!(kinds(&recs, "kg_decision").is_empty(), "Kalshi alone shows no edge");
+        let d = &kinds(&recs, "sl_decision")[0];
+        assert_eq!((d["side"].as_str(), d["venue"].as_str(), d["trigger"].as_str()), (Some("up"), Some("bn"), Some("spot")));
+        let shift = d["shift"].as_f64().unwrap();
+        assert!(shift > 0.07, "{d}");
+        assert!((d["fair"].as_f64().unwrap() - (0.53 + shift)).abs() < 1e-5);
+        assert!(d["kg_edge_now"].as_f64().unwrap() < 0.0 && d["edge"].as_f64().unwrap() >= 0.05);
+        assert_eq!(d["ref_age_ms"], 200);
+        assert!(e.kg_pending.iter().any(|o| format!("{o:?}").contains("variant: \"sl\"")));
+        assert_eq!(e.kg_open_cost(), 0.0, "paper: outside the cap");
+        // Once per window, and kg's flag untouched.
+        e.on_spot_frame("bn", &bn(100.30), t + 100_000_000);
+        e.evaluate_sl(0, t + 100_000_000);
+        assert_eq!(sl_gate(&e), Some("entries_done"));
+        assert!(!e.wstate[&(0, OPEN)].kg_entered);
+    }
+
+    #[test]
+    fn the_spot_lead_shadow_waits_for_a_real_move_a_fresh_anchor_and_fresh_spot() {
+        // No move, and a move under the minimum shift.
+        for px in [100.0, 100.01] {
+            let (mut e, now) = sl_engine(&[]);
+            e.on_spot_frame("bn", &bn(px), now + 200_000_000);
+            e.evaluate_sl(0, now + 200_000_000);
+            assert_eq!(sl_gate(&e), Some("small_move"), "{px}");
+        }
+        // The Kalshi anchor older than allowed.
+        let (mut e, now) = sl_engine(&[("PK_EG_SL_MAX_REF_AGE_MS", "100")]);
+        e.on_spot_frame("bn", &bn(100.15), now + 200_000_000);
+        e.evaluate_sl(0, now + 200_000_000);
+        assert_eq!(sl_gate(&e), Some("kalshi_ref_old"));
+        // No spot quote within the last second.
+        let (mut e, now) = sl_engine(&[]);
+        e.evaluate_sl(0, now + 1_500_000_000);
+        assert_eq!(sl_gate(&e), Some("no_spot_ref"));
+        // Off.
+        let (mut e, now) = sl_engine(&[("PK_EG_SL", "no")]);
+        e.on_spot_frame("bn", &bn(100.15), now + 200_000_000);
+        e.evaluate_sl(0, now + 200_000_000);
+        assert_eq!(sl_gate(&e), None);
+    }
+
+    #[test]
+    fn spot_lead_fills_exits_and_settles_under_its_own_records() {
+        let (mut e, now) = sl_engine(&[]);
+        let t = now + 200_000_000;
+        e.on_spot_frame("bn", &bn(100.15), t);
+        e.evaluate_sl(0, t);
+        // The paper fill 250 ms later, then the exits at 1, 2, 5 and 10 s.
+        e.fills_due(t + 300_000_000);
+        e.on_poly(&book_frame("UP", 0.60, 0.61, 100.0), t + 900_000_000);
+        e.on_kalshi(&kalshi_frame(0.60, 0.62), t + 900_000_000);
+        for s in 1..=11 {
+            e.on_poly(&book_frame("UP", 0.60, 0.61, 100.0), t + s * NS);
+            e.fills_due(t + s * NS + 300_000_000);
+        }
+        let recs = e.take_records();
+        assert_eq!(kinds(&recs, "sl_fill").len(), 1);
+        let x = kinds(&recs, "sl_exit");
+        assert_eq!(x.len(), 4, "1/2/5/10 s");
+        assert_eq!(x[0]["follow"]["k_mid"], 0.61);
+        assert_eq!(x[0]["follow"]["ask_side"], 0.61);
+        assert!(kinds(&recs, "kg_shadow_fill").is_empty() && kinds(&recs, "kg_fill").is_empty());
+        e.on_resolved("BTC", OPEN, "yes", Some("yes"), (OPEN + WINDOW_S + 60) * NS);
+        let recs = e.take_records();
+        let s = &kinds(&recs, "sl_settle")[0];
+        assert_eq!(s["variant"], "sl");
+        assert!(kinds(&recs, "kg_shadow_settle").is_empty());
     }
 
     #[test]
