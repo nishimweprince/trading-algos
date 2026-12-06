@@ -938,6 +938,12 @@ impl Engine {
             self.dirty = true;
             self.record(t_ns, "eg_ack", json!({"day": day}));
         }
+        // It also clears a Kalshi-lead halt, sticky ones included (the by-hand clear).
+        if let Some(h) = self.p.kg_halt.take() {
+            self.kg_pm_errors = 0;
+            self.dirty = true;
+            self.record(t_ns, "kg_ack", json!({"day": h.day, "reason": h.reason, "sticky": h.sticky, "epoch": self.cfg.epoch}));
+        }
     }
 
     fn open_cost(&self) -> f64 {
@@ -2544,6 +2550,16 @@ mod tests {
         assert!((p - want).abs() < 1e-3, "{p} vs {want}");
         assert_eq!(st[0]["live"], true);
         assert!(e.p.kg_realized.values().sum::<f64>() > 0.0);
+    }
+
+    #[test]
+    fn the_ack_file_clears_a_sticky_kg_halt() {
+        let mut e = kg_live_engine(&[]);
+        e.kg_halt("polymarket: 3 errors in a row".into(), true, NS);
+        assert!(e.kg_halted(2 * 86_400 * NS));
+        e.ack(2 * 86_400 * NS);
+        assert!(!e.kg_halted(2 * 86_400 * NS));
+        assert_eq!(kinds(&e.take_records(), "kg_ack").len(), 1);
     }
 
     #[test]
