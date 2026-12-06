@@ -217,7 +217,7 @@ impl Engine {
         self.p.kg_halt.as_ref().is_some_and(|h| h.sticky || h.day == day_of(t_ns / NS))
     }
 
-    fn kg_halt(&mut self, reason: String, sticky: bool, t_ns: i64) {
+    pub(super) fn kg_halt(&mut self, reason: String, sticky: bool, t_ns: i64) {
         if self.p.kg_halt.as_ref().is_some_and(|h| h.sticky) {
             return;
         }
@@ -511,7 +511,7 @@ impl Engine {
         let body = json!({"id": id, "asset": w.asset, "open": o.open, "side": if o.up { "up" } else { "down" },
                           "mode": "live", "limit": r4(o.limit), "shares": r4(r.shares), "usd": r4(r.usd), "fee": r6(fee),
                           "avg": if r.shares > 0.0 { r4(r.usd / r.shares) } else { Value::Null },
-                          "order_id": r.order_id, "error": r.error, "ack_us": r.ack_us,
+                          "order_id": r.order_id, "error": r.error, "note": r.note, "ack_us": r.ack_us,
                           "held_ms": (t_ns - o.decision_ns) / 1_000_000, "epoch": self.cfg.epoch, "variant": ""});
         if r.error.is_some() && r.shares <= 1e-9 {
             self.kg_pm_errors += 1;

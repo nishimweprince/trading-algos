@@ -250,9 +250,12 @@ impl KgExec {
                         out.note = Some(format!("balance: {}", ex.error.clone().unwrap_or_default()));
                     } else if let Some(r) = ex.refused {
                         out.note = Some(r);
-                    } else if let Some(e) = ex.error {
+                    } else if let Some(e) = ex.error.filter(|e| !fak_unmatched(e)) {
                         out.error = Some(e);
                         break;
+                    } else {
+                        // Nothing at or above the price: the bids moved; tried again as they stand.
+                        out.note = Some("no match".into());
                     }
                 }
             }
@@ -276,7 +279,8 @@ impl KgExec {
         out
     }
 
-    /// A FAK buy of `shares` at up to `limit` (as [`Exec::enter`]).
+    /// A FAK buy of `shares` at up to `limit` (as [`Exec::enter`]). A FAK the
+    /// venue kills for want of a match is a miss (a note), not an error.
     pub async fn enter(&self, token: &str, limit: f64, shares: f64) -> LiveResult {
         let t0 = Instant::now();
         let top = match self.clob.top(token).await {
@@ -284,11 +288,16 @@ impl KgExec {
             Err(e) => return LiveResult { error: Some(format!("top: {e:#}")), ..Default::default() },
         };
         let ex = self.live.enter(token, dec(limit, 3), dec(shares, 2), &top, t0).await;
+        let (error, note) = match ex.error.or(ex.refused) {
+            Some(e) if fak_unmatched(&e) => (None, Some("no match".to_owned())),
+            e => (e, None),
+        };
         LiveResult {
             shares: ex.shares,
             usd: ex.usd,
             order_id: ex.order_id,
-            error: ex.error.or(ex.refused),
+            error,
+            note,
             ack_us: ex.decision_to_ack_us,
             ..Default::default()
         }
@@ -296,5 +305,24 @@ impl KgExec {
 
     pub async fn cash(&self) -> anyhow::Result<f64> {
         Ok(self.clob.balance(self.signature_type).await?.to_f64().unwrap_or(0.0))
+    }
+}
+
+/// Polymarket's answer to a FAK with nothing to match at its price: the
+/// order was killed unfilled. A miss, not a venue error.
+pub fn fak_unmatched(e: &str) -> bool {
+    e.contains("no orders found to match")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fak_unmatched;
+
+    #[test]
+    fn a_killed_fak_is_a_miss_not_an_error() {
+        let e = r#"{"error":"no orders found to match with FAK order. FAK orders are partially filled or killed if no match is found.","orderID":"0x84"}"#;
+        assert!(fak_unmatched(e));
+        assert!(!fak_unmatched("not enough balance / allowance"));
+        assert!(!fak_unmatched("HTTP 503"));
     }
 }

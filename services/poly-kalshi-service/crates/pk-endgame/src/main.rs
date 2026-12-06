@@ -10,7 +10,7 @@
 //! | `pk-endgame --env FILE run` | run (paper unless `PK_EG_MODE=live` and `PK_EG_LIVE_CONFIRM=yes`) |
 //! | `pk-endgame --env FILE check` | live: authenticate, read the cash, send nothing; sim: also sign one order and run one probe (post-only, cancelled) |
 //! | `touch <state>/KILL` | stop new entries (remove the file to resume) |
-//! | `touch <state>/ACK` | clear today's loss halt |
+//! | `touch <state>/ACK` | clear today's loss halt and any Kalshi-lead halt |
 //! | `http://<PK_EG_UI_ADDR>/` | the monitoring page (`/api/summary` is its JSON) |
 //!
 //! The journal is `<state>/journal/YYYY-MM-DD.jsonl`; `scripts/eg_review.py`

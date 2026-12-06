@@ -117,7 +117,7 @@ As a service on the Dublin host: `crates/pk-endgame/pk-endgame.service`
 | | |
 |---|---|
 | `touch data/state/endgame/KILL` | no new entries (remove to resume) |
-| `touch data/state/endgame/ACK` | clear today's loss halt |
+| `touch data/state/endgame/ACK` | clear today's loss halt and any Kalshi-lead halt |
 | `pk-endgame --env FILE check` | live settings: authenticate and read the cash, send nothing |
 
 ## Monitoring page

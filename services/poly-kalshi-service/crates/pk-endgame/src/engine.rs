@@ -938,6 +938,12 @@ impl Engine {
             self.dirty = true;
             self.record(t_ns, "eg_ack", json!({"day": day}));
         }
+        // It also clears a Kalshi-lead halt, sticky ones included (the by-hand clear).
+        if let Some(h) = self.p.kg_halt.take() {
+            self.kg_pm_errors = 0;
+            self.dirty = true;
+            self.record(t_ns, "kg_ack", json!({"day": h.day, "reason": h.reason, "sticky": h.sticky, "epoch": self.cfg.epoch}));
+        }
     }
 
     fn open_cost(&self) -> f64 {
@@ -1653,6 +1659,10 @@ impl Engine {
             "kg_halted": self.cfg.kg.live && self.kg_halted(t_ns),
             "kg_day_pnl": r4(self.p.kg_realized.get(&today).copied().unwrap_or(0.0)),
             "kg_open_cost": r4(self.kg_open_cost()),
+            "kg_cfg": {"hedge": self.cfg.kg.hedge, "live_exit": self.cfg.kg.live_exit, "exit_ms": self.cfg.kg.exit_ms,
+                       "assets": self.cfg.kg.assets, "trade_usd": self.cfg.kg.trade_usd,
+                       "max_open_usd": self.cfg.kg.max_open_cost_usd, "day_loss_usd": self.cfg.kg.day_loss_usd,
+                       "exit_ticks": self.cfg.kg.exit_ticks, "exit_max_loss": self.cfg.kg.exit_max_loss},
             "open_cost": r4(self.open_cost()),
             "halted": self.halted(t_ns), "killed": self.killed,
             "windows": self.windows.len(),
@@ -2540,6 +2550,16 @@ mod tests {
         assert!((p - want).abs() < 1e-3, "{p} vs {want}");
         assert_eq!(st[0]["live"], true);
         assert!(e.p.kg_realized.values().sum::<f64>() > 0.0);
+    }
+
+    #[test]
+    fn the_ack_file_clears_a_sticky_kg_halt() {
+        let mut e = kg_live_engine(&[]);
+        e.kg_halt("polymarket: 3 errors in a row".into(), true, NS);
+        assert!(e.kg_halted(2 * 86_400 * NS));
+        e.ack(2 * 86_400 * NS);
+        assert!(!e.kg_halted(2 * 86_400 * NS));
+        assert_eq!(kinds(&e.take_records(), "kg_ack").len(), 1);
     }
 
     #[test]
