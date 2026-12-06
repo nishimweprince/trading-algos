@@ -69,6 +69,13 @@ th { color:var(--muted); font-size:11px; font-weight:600; }
     <h3>Phase A read</h3><p class="muted" id="live-read-note"></p><dl id="live-read"></dl>
     <h3>Trades</h3><div id="live-trades"></div>
     <div id="kg-live-box" hidden><h3>Kalshi hedge</h3><dl id="kg-live"></dl></div>
+    <div id="sll-box" hidden>
+      <div class="live-head" style="margin-top:28px"><h2>Spot lead</h2><span class="live-tag" id="sll-tag">Live</span></div>
+      <p class="muted" id="sll-note"></p>
+      <dl id="sll-kpi"></dl>
+      <h3>Read</h3><p class="muted" id="sll-read-note"></p><dl id="sll-read"></dl>
+      <h3>Trades</h3><div id="sll-trades"></div>
+    </div>
   </section>
   <h2 id="paper-head" hidden>Paper</h2>
   <div class="summaries">
@@ -221,7 +228,7 @@ function dur(s) {
 function render(s) {
   const live = s.live || {}, k = s.kpi || {}, all = s.all || {}, g = s.gate || {};
   const isLive = live.mode === "live";
-  $("title").textContent = "Polymarket Endgame" + (live.kg_live ? " · Live: Kalshi lead" : isLive ? " · LIVE" : " · Paper") + (s.epoch ? " · Epoch " + s.epoch : "");
+  $("title").textContent = "Polymarket Endgame" + (live.kg_live ? (live.sl_live ? " · Live: Kalshi lead + spot lead" : " · Live: Kalshi lead") : isLive ? " · LIVE" : " · Paper") + (s.epoch ? " · Epoch " + s.epoch : "");
   document.title = $("title").textContent;
   const ages = Object.values(live.price_age_ms || {}).filter(num);
   const worst = ages.length ? Math.max(...ages) : null;
@@ -264,13 +271,13 @@ function render(s) {
   ]);
   const c = live.counters || {};
   const conn = (x) => x ? "connected" : x === false ? "disconnected" : "off";
-  const srcs = Object.entries(live.price_src || {}).filter(([, v]) => v === "bn").map(([a]) => a);
-  $("feeds-note").textContent = `Price: Coinbase${srcs.length ? ` (Binance fallback for ${srcs.join(", ")})` : ""} · Polymarket ${conn(live.poly_connected)} · Kalshi ${conn(live.kalshi_connected)}`
+  const srcs = Object.entries(live.price_src || {}).filter(([, v]) => v !== "cb").map(([a, v]) => `${a} ${v === "kr" ? "Kraken" : "Binance"}`);
+  $("feeds-note").textContent = `Price: Coinbase${srcs.length ? ` (fallback: ${srcs.join(", ")})` : ""} · Polymarket ${conn(live.poly_connected)} · Kalshi ${conn(live.kalshi_connected)}`
     + (live.kalshi_filter ? " (filter on)" : " (filter off)");
   pairs("feeds", [
     ["Oldest price", worst != null ? (worst / 1000).toFixed(1) + " s" : "—"],
     ["Kalshi", num(live.kalshi_age_ms) ? (live.kalshi_age_ms / 1000).toFixed(1) + " s · " + (live.kalshi_books ?? 0) + " books" : "—"],
-    ["Spot venues", Object.entries(live.spot_age_ms || {}).map(([v, ms]) => `${v === "cb" ? "Coinbase" : "Binance"} ${num(ms) ? (ms / 1000).toFixed(1) + " s" : "—"}`).join(" · ") || "off"],
+    ["Spot venues", Object.entries(live.spot_age_ms || {}).map(([v, ms]) => `${({ cb: "Coinbase", bn: "Binance", kr: "Kraken" })[v] || v} ${num(ms) ? (ms / 1000).toFixed(1) + " s" : "—"}`).join(" · ") || "off"],
     ["Price seconds", String(c.ticks ?? 0)],
     ["Book frames", String(c.poly_frames ?? 0)],
     ["Windows", String(k.windows ?? 0)],
@@ -386,40 +393,8 @@ function liveKg(s, kl) {
   $("live-note").textContent = `Buys on Polymarket after Kalshi moves, ${exit}. `
     + [(kc.assets || []).join(", "), `up to $${fx(kc.trade_usd, 0)} a trade`, `$${fx(kc.max_open_usd, 0)} open`,
        `−$${fx(kc.day_loss_usd, 0)} a day`, kc.hedge ? "hedged on Kalshi" : "no hedge"].filter(Boolean).join(" · ");
-  // Kalshi frame → wire and decision → wire, p50 / p95 over the last entries.
-  const ms = (us) => num(us) ? (us >= 1000 ? fx(us / 1000, 1) + " ms" : fx(us, 0) + " µs") : "—";
-  const latTxt = (t) => t.n ? `frame→wire ${ms(t.frame_to_send_p50)} / ${ms(t.frame_to_send_p95)} · decision→wire ${ms(t.to_send_p50)} / ${ms(t.to_send_p95)} · sign ${ms(t.sign_p50)} (p50 / p95, last ${t.n})` : "—";
-  // A venue error arrives as JSON; show its message.
-  const why = (r) => { try { return JSON.parse(r.replace(/^[^{]*/, "")).error || r; } catch { return r; } };
-  const st = L.settled || {};
-  pairs("live-kpi", [
-    ["State", halted ? `Halted: ${halt ? why(halt.reason) : "?"}` : "Trading"],
-    ["Today", usd(live.kg_day_pnl)],
-    ["Settled", usd(st.pnl)],
-    ["Fills", `${L.entries ?? 0} of ${(L.entries ?? 0) + (L.missed ?? 0)}`],
-    ["Open cost", usd(live.kg_open_cost)],
-    ["Exit slip", L.slip_c != null ? cents(L.slip_c) + " a share" : "—"],
-    ["Exit errors", `${L.exit_errors ?? 0}${L.last_error ? " · " + why(L.last_error) : ""}`],
-    ["Order timing", latTxt(L.lat || {})],
-  ]);
-  const rd = L.read || {};
-  $("live-read-note").textContent = `At ${rd.need ?? 150} settled trades: P&L above zero with t ≥ ${rd.need_t ?? 2}, and slip no worse than ${fx(rd.slip_floor_c ?? -1, 0)}¢.`;
-  pairs("live-read", [
-    ["Settled", `${rd.have ?? 0} / ${rd.need ?? 150}`],
-    ["Per share", cents(st.net_c)],
-    ["t", sg(st.t, 2)],
-    ["Status", rd.verdict === "pass" ? "Pass" : rd.verdict === "fail" ? "Fail" : "Collecting"],
-  ]);
-  const STATUS = { settled: "Settled", sold: "Sold", held: "Held", open: "Open" };
-  $("live-trades").replaceChildren(table([
-    { h: "Time (UTC)", v: (r) => utc(r.t_ns / 1e6) }, { h: "Coin", v: (r) => r.asset },
-    { h: "Side", v: (r) => r.side === "up" ? "Up" : "Down" },
-    { h: "Bought", v: (r) => `${fx(r.shares, 2)} @ ${fx(r.avg, 3)}` },
-    { h: "Sold", v: (r) => r.sold > 0 ? `${fx(r.sold, 2)} @ ${fx(r.sell_avg, 3)}` : "—" },
-    { h: "Slip", v: (r) => r.slip != null ? cents(100 * r.slip) : "—" },
-    { h: "Status", v: (r) => STATUS[r.status] || r.status },
-    { h: "P&L (USD)", v: (r) => r.pnl != null ? usd(r.pnl).replace(" USD", "") : "—" },
-  ], L.recent || [], "No live trades yet."));
+  liveFigures("live", L, { halted, halt, day: live.kg_day_pnl, open: live.kg_open_cost });
+  liveSl(s);
   $("kg-live-box").hidden = !kc.hedge;
   if (kc.hedge) {
     pairs("kg-live", [
@@ -427,6 +402,60 @@ function liveKg(s, kl) {
       ["Hedge errors", `${kl.hedge_errors ?? 0}${kl.last_error ? " · last: " + kl.last_error : ""}`],
     ]);
   }
+}
+
+// Shared by the two live blocks.
+const ms = (us) => num(us) ? (us >= 1000 ? fx(us / 1000, 1) + " ms" : fx(us, 0) + " µs") : "—";
+const latTxt = (t) => t.n ? `frame→wire ${ms(t.frame_to_send_p50)} / ${ms(t.frame_to_send_p95)} · decision→wire ${ms(t.to_send_p50)} / ${ms(t.to_send_p95)} · sign ${ms(t.sign_p50)} (p50 / p95, last ${t.n})` : "—";
+// A venue error arrives as JSON; show its message.
+const why = (r) => { try { return JSON.parse(r.replace(/^[^{]*/, "")).error || r; } catch { return r; } };
+const LIVE_STATUS = { settled: "Settled", sold: "Sold", held: "Held", open: "Open" };
+
+// One live rule's figures, read and trades, into the elements `${p}-kpi`, `${p}-read-note`, `${p}-read`, `${p}-trades`.
+function liveFigures(p, L, o) {
+  const st = L.settled || {};
+  pairs(`${p}-kpi`, [
+    ["State", o.halted ? `Halted: ${o.halt ? why(o.halt.reason) : "?"}` : "Trading"],
+    ["Today", usd(o.day)],
+    ["Settled", usd(st.pnl)],
+    ["Fills", `${L.entries ?? 0} of ${(L.entries ?? 0) + (L.missed ?? 0)}`],
+    ["Open cost", usd(o.open)],
+    ["Exit slip", L.slip_c != null ? cents(L.slip_c) + " a share" : "—"],
+    ["Exit errors", `${L.exit_errors ?? 0}${L.last_error ? " · " + why(L.last_error) : ""}`],
+    ["Order timing", latTxt(L.lat || {})],
+  ]);
+  const rd = L.read || {};
+  $(`${p}-read-note`).textContent = `At ${rd.need ?? 150} settled trades: P&L above zero with t ≥ ${rd.need_t ?? 2}, and slip no worse than ${fx(rd.slip_floor_c ?? -1, 0)}¢.`;
+  pairs(`${p}-read`, [
+    ["Settled", `${rd.have ?? 0} / ${rd.need ?? 150}`],
+    ["Per share", cents(st.net_c)],
+    ["t", sg(st.t, 2)],
+    ["Status", rd.verdict === "pass" ? "Pass" : rd.verdict === "fail" ? "Fail" : "Collecting"],
+  ]);
+  $(`${p}-trades`).replaceChildren(table([
+    { h: "Time (UTC)", v: (r) => utc(r.t_ns / 1e6) }, { h: "Coin", v: (r) => r.asset },
+    { h: "Side", v: (r) => r.side === "up" ? "Up" : "Down" },
+    { h: "Bought", v: (r) => `${fx(r.shares, 2)} @ ${fx(r.avg, 3)}` },
+    { h: "Sold", v: (r) => r.sold > 0 ? `${fx(r.sold, 2)} @ ${fx(r.sell_avg, 3)}` : "—" },
+    { h: "Slip", v: (r) => r.slip != null ? cents(100 * r.slip) : "—" },
+    { h: "Status", v: (r) => LIVE_STATUS[r.status] || r.status },
+    { h: "P&L (USD)", v: (r) => r.pnl != null ? usd(r.pnl).replace(" USD", "") : "—" },
+  ], L.recent || [], "No live trades yet."));
+}
+
+// The live spot-lead block (PK_EG_SL_LIVE): its own caps, halt and trades.
+function liveSl(s) {
+  const live = s.live || {}, on = !!live.sl_live;
+  $("sll-box").hidden = !on;
+  if (!on) return;
+  const c = live.sl_cfg || {}, halted = !!live.sl_halted;
+  $("sll-box").classList.toggle("halted", halted);
+  $("sll-tag").textContent = halted ? "Live · halted" : "Live";
+  $("sll-note").textContent = `Buys on Polymarket after a spot move Kalshi has not priced (move measured on ${(c.venues || []).join(", ")}; shift ≥ ${fx(100 * (c.min_shift ?? 0), 0)}¢), sells ${fx((c.exit_ms ?? 5000) / 1000, 0)} s later. `
+    + [(c.assets || ["all coins"]).join(", "), `up to $${fx(c.trade_usd, 0)} a trade`, `$${fx(c.max_open_usd, 0)} open`,
+       `−$${fx(c.day_loss_usd, 0)} a day`, "no hedge"].join(" · ");
+  const halt = live.sl_halt || (live.kg_halt && live.kg_halt.sticky ? live.kg_halt : null);
+  liveFigures("sll", s.sl_live || {}, { halted, halt, day: live.sl_day_pnl, open: live.sl_open_cost });
 }
 
 const STRAT_NAMES = { endgame: "Endgame (traded rule)", edge9: "Shadow: edge ≥ 9¢", fav40: "Shadow: ask ≥ 0.40",

@@ -36,7 +36,7 @@ use super::*;
 use pk_core::hedge::{Hedge, hedge_walk};
 
 mod spotlead;
-pub(super) use spotlead::SPOT_LEAD;
+pub(super) use spotlead::{SL_LIVE, SPOT_LEAD};
 
 /// Why live Kalshi-lead entries stopped.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,11 +62,13 @@ const SHADOW_MIN_NET: f64 = 0.02;
 
 /// The journal type for `base` ("fill", "exit", ...) of the traded order or the shadow.
 fn kg_type(variant: &str, base: &str) -> &'static str {
-    if variant == SPOT_LEAD {
+    if variant == SPOT_LEAD || variant == SL_LIVE {
         return match base {
             "fill" => "sl_fill",
             "no_fill" => "sl_no_fill",
             "exit" => "sl_exit",
+            "live_exit_sent" => "sl_live_exit_sent",
+            "live_exit" => "sl_live_exit",
             _ => "sl_settle",
         };
     }
@@ -74,6 +76,8 @@ fn kg_type(variant: &str, base: &str) -> &'static str {
         (true, "fill") => "kg_fill",
         (true, "no_fill") => "kg_no_fill",
         (true, "exit") => "kg_exit",
+        (true, "live_exit_sent") => "kg_live_exit_sent",
+        (true, "live_exit") => "kg_live_exit",
         (true, _) => "kg_settle",
         (false, "fill") => "kg_shadow_fill",
         (false, "no_fill") => "kg_shadow_no_fill",
@@ -252,7 +256,40 @@ impl Engine {
             })
             .sum();
         held + self.kg_pending.iter().filter(|o| o.variant.is_empty()).map(|o| o.limit * o.shares).sum::<f64>()
-            + self.kg_inflight.values().map(|o| o.limit * o.shares).sum::<f64>()
+            + self.kg_inflight.values().filter(|o| o.variant.is_empty()).map(|o| o.limit * o.shares).sum::<f64>()
+    }
+
+    /// Live spot lead: what its open positions (the unsold part) and orders in flight cost.
+    pub(super) fn sl_open_cost(&self) -> f64 {
+        let held: f64 = self
+            .p
+            .kg
+            .iter()
+            .filter(|p| p.variant == SL_LIVE && p.live)
+            .map(|p| (p.usd + p.fee) * (p.shares - p.live_sold).max(0.0) / p.shares.max(1e-9))
+            .sum();
+        held + self.kg_inflight.values().filter(|o| o.variant == SL_LIVE).map(|o| o.limit * o.shares).sum::<f64>()
+    }
+
+    /// Live spot lead: are its entries stopped now? (an order-error halt, or its own day loss)
+    pub(super) fn sl_halted(&self, t_ns: i64) -> bool {
+        self.p.kg_halt.as_ref().is_some_and(|h| h.sticky)
+            || self.p.sl_halt.as_ref().is_some_and(|h| h.day == day_of(t_ns / NS))
+    }
+
+    /// Sends a live entry: the action, and the order kept until its result.
+    pub(super) fn kg_send(&mut self, order: KgOrder, asset: String, ask: f64) {
+        let id = order.id;
+        self.kg_actions.push(Action::KgEnter {
+            id,
+            asset,
+            token: order.token.clone(),
+            limit: order.limit,
+            shares: order.shares,
+            ask,
+        });
+        self.kg_inflight.insert(id, order);
+        self.kg_frame_ns.insert(id, self.k_last_frame_ns);
     }
 
     /// Live: are kg entries stopped now?
@@ -392,9 +429,7 @@ impl Engine {
         };
         // The order first; everything else waits for finish_kg (after dispatch).
         if live {
-            self.kg_actions.push(Action::KgEnter { id, asset: w.asset.clone(), token: token.clone(), limit, shares, ask });
-            self.kg_inflight.insert(id, order);
-            self.kg_frame_ns.insert(id, self.k_last_frame_ns);
+            self.kg_send(order, w.asset.clone(), ask);
         } else {
             self.kg_pending.push(order);
         }
@@ -605,7 +640,7 @@ impl Engine {
                           "to_send_us": r.start_ns.zip(r.write_us).map(|(s, w)| (s - o.decision_ns) / 1_000 + w as i64),
                           // Kalshi frame arrival → bytes on the wire (µs).
                           "frame_to_send_us": frame_ns.zip(r.start_ns.zip(r.write_us)).map(|(f, (s, w))| (s - f) / 1_000 + w as i64),
-                          "held_ms": (t_ns - o.decision_ns) / 1_000_000, "epoch": self.cfg.epoch, "variant": ""});
+                          "held_ms": (t_ns - o.decision_ns) / 1_000_000, "epoch": self.cfg.epoch, "variant": o.variant});
         if r.error.is_some() && r.shares <= 1e-9 {
             self.kg_pm_errors += 1;
             if self.kg_pm_errors >= PM_ERRORS_HALT {
@@ -615,10 +650,10 @@ impl Engine {
             self.kg_pm_errors = 0;
         }
         if r.shares <= 1e-9 {
-            self.record(t_ns, "kg_no_fill", body);
+            self.record(t_ns, kg_type(o.variant, "no_fill"), body);
             return;
         }
-        self.record(t_ns, "kg_fill", body);
+        self.record(t_ns, kg_type(o.variant, "fill"), body);
         let mut due: Vec<i64> = self.cfg.kg.probe_ms.iter().copied().chain([self.cfg.kg.exit_ms]).collect();
         due.sort_unstable();
         due.dedup();
@@ -636,7 +671,7 @@ impl Engine {
             due,
             exits: Vec::new(),
             epoch: self.cfg.epoch.clone(),
-            variant: String::new(),
+            variant: o.variant.to_owned(),
             live: true,
             hedge: None,
             live_exit_sent: false,
@@ -647,7 +682,8 @@ impl Engine {
             live_held_after: None,
         });
         self.dirty = true;
-        if !self.cfg.kg.hedge {
+        // Only the kg rule hedges (the spot lead never does).
+        if !self.cfg.kg.hedge || !o.variant.is_empty() {
             return;
         }
         // The hedge, on Kalshi's book as it stands now.
@@ -715,11 +751,24 @@ impl Engine {
 
     /// Live: books `pnl` to the UTC day's realized P&L; past the day's loss
     /// limit, entries stop for the day.
-    fn kg_book(&mut self, pnl: f64, t_ns: i64) {
-        let d = self.p.kg_realized.entry(day_of(t_ns / NS)).or_default();
+    fn kg_book(&mut self, variant: &str, pnl: f64, t_ns: i64) {
+        let day = day_of(t_ns / NS);
+        self.dirty = true;
+        if variant == SL_LIVE {
+            let d = self.p.sl_realized.entry(day.clone()).or_default();
+            *d += pnl;
+            let today = *d;
+            let limit = self.cfg.kg.sl_day_loss_usd;
+            if today <= -limit && self.p.sl_halt.as_ref().is_none_or(|h| h.day != day) {
+                let h = KgHalt { day, reason: format!("day loss {today:.2} ≤ −{limit:.2}"), sticky: false };
+                self.record(t_ns, "sl_halt", json!({"day": h.day, "reason": h.reason, "epoch": self.cfg.epoch}));
+                self.p.sl_halt = Some(h);
+            }
+            return;
+        }
+        let d = self.p.kg_realized.entry(day).or_default();
         *d += pnl;
         let today = *d;
-        self.dirty = true;
         if today <= -self.cfg.kg.day_loss_usd {
             self.kg_halt(format!("day loss {today:.2} ≤ −{:.2}", self.cfg.kg.day_loss_usd), false, t_ns);
         }
@@ -737,13 +786,15 @@ impl Engine {
         let floor = (entry_avg - max_loss).max(0.01);
         let shares = floor2(p.shares);
         let (id, asset, token, open) = (p.id, p.asset.clone(), p.token.clone(), p.open);
+        let variant = p.variant.clone();
         let held_ms = (t_ns - p.entry_ns) / 1_000_000;
         self.dirty = true;
         self.record(
             t_ns,
-            "kg_live_exit_sent",
+            kg_type(&variant, "live_exit_sent"),
             json!({"id": id, "asset": asset, "open": open, "shares": shares, "entry_avg": r4(entry_avg),
-                   "floor": r4(floor), "ticks": ticks, "bid": bid, "held_ms": held_ms, "epoch": self.cfg.epoch}),
+                   "floor": r4(floor), "ticks": ticks, "bid": bid, "held_ms": held_ms, "epoch": self.cfg.epoch,
+                   "variant": variant}),
         );
         self.kg_actions.push(Action::KgExit { id, asset, token, shares, ticks, floor, retry_ms });
     }
@@ -776,9 +827,10 @@ impl Engine {
                           "slip": avg.zip(paper).map(|(a, b)| r4(a - b)), "pnl_sold": r4(booked),
                           "left": r4(p.live_left()), "held_after": r.held_after.map(r4), "tries": r.tries,
                           "order_id": r.order_id, "error": r.error, "note": r.note, "ack_us": r.ack_us,
-                          "held_ms": (t_ns - p.entry_ns) / 1_000_000, "epoch": self.cfg.epoch});
+                          "held_ms": (t_ns - p.entry_ns) / 1_000_000, "epoch": self.cfg.epoch, "variant": p.variant});
+        let variant = p.variant.clone();
         self.dirty = true;
-        self.record(t_ns, "kg_live_exit", body);
+        self.record(t_ns, kg_type(&variant, "live_exit"), body);
         if r.shares > 1e-9 {
             self.kg_pm_errors = 0;
         } else if let Some(e) = r.error {
@@ -788,7 +840,7 @@ impl Engine {
             }
         }
         if booked.abs() > 0.0 {
-            self.kg_book(booked, t_ns);
+            self.kg_book(&variant, booked, t_ns);
         }
     }
 
@@ -857,7 +909,7 @@ impl Engine {
             self.dirty = true;
             if p.live {
                 // The exit's share of it was booked when it sold.
-                self.kg_book(pnl - p.live_booked, t_ns);
+                self.kg_book(&p.variant, pnl - p.live_booked, t_ns);
             }
             self.record(
                 t_ns,

@@ -76,6 +76,13 @@ pub struct Summary {
     /// Live entries' timings (µs), the last [`LIVE_LAT_KEEP`]: Kalshi frame →
     /// wire, decision → wire, signing.
     kg_lat: [VecDeque<f64>; 3],
+    /// Live spot lead (`sl_fill`/`sl_no_fill` with mode live, `sl_live_exit`,
+    /// `sl_settle` with live): the same tallies as the kg rule's.
+    sl_live_fills: BTreeMap<u64, Value>,
+    sl_live_exits: BTreeMap<u64, Vec<Value>>,
+    sl_live_no_fills: u64,
+    sl_live_settles: Vec<Value>,
+    sl_lat: [VecDeque<f64>; 3],
     windows: u64,
     first_ns: Option<i64>,
     /// The sizing and hedge study: strategy → its fills and settles.
@@ -362,9 +369,22 @@ impl Summary {
             "kg_shadow_no_fill" if mine => self.kg_shadow_no_fills += 1,
             "kg_shadow_settle" if mine => self.kg_shadow_settles.push(r.clone()),
             "sl_decision" if mine => self.sl_decisions.push(r.clone()),
+            "sl_fill" | "sl_no_fill" if mine && r.get("mode").and_then(Value::as_str) == Some("live") => {
+                if kind == "sl_fill" {
+                    self.sl_live_fills.insert(id, r.clone());
+                } else {
+                    self.sl_live_no_fills += 1;
+                }
+                push_lat(&mut self.sl_lat, r);
+            }
             "sl_fill" if mine => self.sl_fills += 1,
             "sl_no_fill" if mine => self.sl_no_fills += 1,
-            "sl_exit" if mine => self.sl_exits.entry(id).or_default().push(r.clone()),
+            "sl_live_exit" if mine => self.sl_live_exits.entry(id).or_default().push(r.clone()),
+            "sl_settle" if mine && r.get("live").and_then(Value::as_bool) == Some(true) => self.sl_live_settles.push(r.clone()),
+            // The paper twin's exits (a live position's paper probes are not the shadow's).
+            "sl_exit" if mine && r.get("live").and_then(Value::as_bool) != Some(true) => {
+                self.sl_exits.entry(id).or_default().push(r.clone())
+            }
             "sl_settle" if mine => self.sl_settles.push(r.clone()),
             "eg_shadow_decision" | "eg_shadow_fill" | "eg_shadow_no_fill" | "eg_shadow_settle" if mine => {
                 let rule = r.get("rule").and_then(Value::as_str).unwrap_or("?").to_owned();
@@ -421,21 +441,44 @@ impl Summary {
     }
 
     fn kg_lat_push(&mut self, r: &Value) {
-        for (q, k) in self.kg_lat.iter_mut().zip(["frame_to_send_us", "to_send_us", "sign_us"]) {
-            if let Some(x) = r.get(k).and_then(Value::as_f64) {
-                q.push_back(x);
-                while q.len() > LIVE_LAT_KEEP {
-                    q.pop_front();
-                }
+        push_lat(&mut self.kg_lat, r);
+    }
+
+    /// Live Kalshi-lead trades (epoch 7).
+    fn kg_live_view(&self) -> Value {
+        let settled: Vec<&Value> = self.kg_settles.iter().filter(|s| s["live"].as_bool() == Some(true)).collect();
+        live_view(&self.kg_live_fills, &self.kg_live_exits, self.kg_live_no_fills, &self.kg_lat, settled)
+    }
+
+    /// Live spot-lead trades (the same view, its own records).
+    fn sl_live_view(&self) -> Value {
+        live_view(&self.sl_live_fills, &self.sl_live_exits, self.sl_live_no_fills, &self.sl_lat, self.sl_live_settles.iter().collect())
+    }
+}
+
+/// A live order's timings into the last [`LIVE_LAT_KEEP`]: Kalshi frame → wire, decision → wire, signing.
+fn push_lat(lat: &mut [VecDeque<f64>; 3], r: &Value) {
+    for (q, k) in lat.iter_mut().zip(["frame_to_send_us", "to_send_us", "sign_us"]) {
+        if let Some(x) = r.get(k).and_then(Value::as_f64) {
+            q.push_back(x);
+            while q.len() > LIVE_LAT_KEEP {
+                q.pop_front();
             }
         }
     }
+}
 
-    /// Live Kalshi-lead trades (epoch 7): real fills, their real exits and
-    /// settled P&L, the mean slip against the paper exit, and the phase A read.
-    fn kg_live_view(&self) -> Value {
+/// A live rule's trades: real fills, their real exits and settled P&L, the
+/// mean slip against the paper exit, the read, timings and the latest trades.
+fn live_view(
+    fills: &BTreeMap<u64, Value>,
+    exits_by: &BTreeMap<u64, Vec<Value>>,
+    no_fills: u64,
+    lat: &[VecDeque<f64>; 3],
+    settled: Vec<&Value>,
+) -> Value {
+    {
         let key = |s: &Value| (s["asset"].as_str().unwrap_or_default().to_owned(), i(s, "open"));
-        let settled: Vec<&Value> = self.kg_settles.iter().filter(|s| s["live"].as_bool() == Some(true)).collect();
         let st = clustered(
             &settled
                 .iter()
@@ -443,7 +486,7 @@ impl Summary {
                 .filter(|r| r.pnl.is_finite() && r.shares > 0.0)
                 .collect::<Vec<_>>(),
         );
-        let exits = self.kg_live_exits.values().flatten();
+        let exits = exits_by.values().flatten();
         let (mut slip_w, mut slip_sh, mut sold, mut errors, mut notes, mut sent) = (0.0, 0.0, 0.0, 0u64, 0u64, 0u64);
         let mut last_error: Option<String> = None;
         for x in exits {
@@ -464,8 +507,8 @@ impl Summary {
             }
         }
         let slip_c = (slip_sh > 0.0).then(|| 100.0 * slip_w / slip_sh);
-        let bought: f64 = self.kg_live_fills.values().map(|x| f(x, "shares")).filter(|x| x.is_finite()).sum();
-        let spent: f64 = self.kg_live_fills.values().map(|x| f(x, "usd")).filter(|x| x.is_finite()).sum();
+        let bought: f64 = fills.values().map(|x| f(x, "shares")).filter(|x| x.is_finite()).sum();
+        let spent: f64 = fills.values().map(|x| f(x, "usd")).filter(|x| x.is_finite()).sum();
         let held = settled.iter().filter(|s| s["live_held"].as_f64().is_some_and(|h| h > 1e-6)).count();
         let n = settled.len();
         let pnl = st["pnl"].as_f64();
@@ -478,13 +521,12 @@ impl Summary {
             "fail"
         };
         let settle_of: HashMap<i64, &Value> = settled.iter().map(|s| (i(s, "id"), *s)).collect();
-        let recent: Vec<Value> = self
-            .kg_live_fills
+        let recent: Vec<Value> = fills
             .iter()
             .rev()
             .take(LIVE_RECENT)
             .map(|(id, x)| {
-                let xs = self.kg_live_exits.get(id).map(Vec::as_slice).unwrap_or_default();
+                let xs = exits_by.get(id).map(Vec::as_slice).unwrap_or_default();
                 let got: f64 = xs.iter().map(|e| f(e, "sold")).filter(|v| v.is_finite()).sum();
                 let usd: f64 = xs.iter().map(|e| f(e, "usd")).filter(|v| v.is_finite()).sum();
                 let s = settle_of.get(&(*id as i64));
@@ -509,20 +551,23 @@ impl Summary {
             })
             .collect();
         json!({
-            "entries": self.kg_live_fills.len(), "missed": self.kg_live_no_fills,
+            "entries": fills.len(), "missed": no_fills,
             "bought_shares": round(bought, 2), "spent_usd": round(spent, 2),
             "exits_sent": sent, "sold_shares": round(sold, 2), "exit_errors": errors, "exit_notes": notes,
             "last_error": last_error, "held_to_settle": held,
             "slip_c": slip_c.map(|c| round(c, 2)),
             "settled": st,
             "read": {"need": KG_LIVE_NEED, "have": n, "need_t": KG_T, "slip_floor_c": KG_LIVE_SLIP_C, "verdict": verdict},
-            "lat": {"n": self.kg_lat[1].len(),
-                    "frame_to_send_p50": quantile(&self.kg_lat[0], 0.5), "frame_to_send_p95": quantile(&self.kg_lat[0], 0.95),
-                    "to_send_p50": quantile(&self.kg_lat[1], 0.5), "to_send_p95": quantile(&self.kg_lat[1], 0.95),
-                    "sign_p50": quantile(&self.kg_lat[2], 0.5), "sign_p95": quantile(&self.kg_lat[2], 0.95)},
+            "lat": {"n": lat[1].len(),
+                    "frame_to_send_p50": quantile(&lat[0], 0.5), "frame_to_send_p95": quantile(&lat[0], 0.95),
+                    "to_send_p50": quantile(&lat[1], 0.5), "to_send_p95": quantile(&lat[1], 0.95),
+                    "sign_p50": quantile(&lat[2], 0.5), "sign_p95": quantile(&lat[2], 0.95)},
             "recent": recent,
         })
     }
+}
+
+impl Summary {
 
     /// The Kalshi-lead rule: counts, then the traded exit, holding and each
     /// probe delay as net ¢/share over the same settled fills, clustered by window.
@@ -1006,6 +1051,7 @@ impl Summary {
             "kg": self.kg_table(now_s),
             "sl": self.sl_table(now_s),
             "kg_live": self.kg_live_view(),
+            "sl_live": self.sl_live_view(),
             "sim": self.sim.view(),
             "study": self.study_table(),
         })
@@ -1212,6 +1258,34 @@ mod tests {
         assert_eq!(sl["follow"][0]["poly_ask"], 0.8);
         // Nothing of it in the ask3 shadow's tallies.
         assert_eq!(v["kg"]["shadow"]["settled"], 0);
+    }
+
+    #[test]
+    fn live_spot_lead_records_have_their_own_view() {
+        let mut s = Summary { epoch: "7".into(), ..Summary::default() };
+        let e = |mut v: Value| {
+            v["epoch"] = "7".into();
+            v
+        };
+        s.ingest(&e(json!({"type": "sl_fill", "id": 9, "mode": "live", "variant": "slL", "asset": "ETH", "open": 0,
+                            "side": "up", "shares": 9.0, "usd": 4.77, "avg": 0.53, "to_send_us": 150, "t_ns": NS})));
+        s.ingest(&e(json!({"type": "sl_no_fill", "id": 10, "mode": "live", "t_ns": NS})));
+        s.ingest(&e(json!({"type": "sl_fill", "id": 9, "variant": "sl", "t_ns": NS}))); // the paper twin
+        s.ingest(&e(json!({"type": "sl_live_exit", "id": 9, "sold": 9.0, "usd": 5.13, "slip": -0.01, "pnl_sold": 0.3,
+                            "left": 0.0, "tries": 1, "t_ns": 2 * NS})));
+        s.ingest(&e(json!({"type": "sl_exit", "id": 9, "live": true, "delay_ms": 1000, "t_ns": 2 * NS})));
+        s.ingest(&e(json!({"type": "sl_settle", "id": 9, "live": true, "variant": "slL", "asset": "ETH", "open": 0,
+                            "shares": 9.0, "pnl": 0.3, "t_ns": 3 * NS})));
+        let v = s.snapshot(json!({}), 4 * NS);
+        let l = &v["sl_live"];
+        assert_eq!((l["entries"].as_u64(), l["missed"].as_u64(), l["exits_sent"].as_u64()), (Some(1), Some(1), Some(1)));
+        assert_eq!(l["read"]["have"], 1);
+        assert_eq!(l["slip_c"], -1.0);
+        assert_eq!(l["lat"]["n"], 1);
+        // The kg live view and the paper shadow's tallies are untouched.
+        assert_eq!(v["kg_live"]["entries"], 0);
+        assert_eq!((v["sl"]["fills"].as_u64(), v["sl"]["settled"].as_u64()), (Some(1), Some(0)));
+        assert!(v["sl"]["follow"].as_array().unwrap().is_empty());
     }
 
     #[test]

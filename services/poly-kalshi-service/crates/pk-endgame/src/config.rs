@@ -99,6 +99,9 @@ pub struct Config {
     pub spot: bool,
     pub coinbase_ws_url: String,
     pub binance_ws_url: String,
+    /// Kraken v2 public ticker (`KRAKEN_WS_URL`), a third spot venue (`PK_EG_KRAKEN`, default on).
+    pub kraken_ws_url: String,
+    pub kraken: bool,
     pub kalshi_rest_url: String,
     // --- paper ---
     /// Decision → the book the paper order fills against.
@@ -249,6 +252,17 @@ pub struct KgConfig {
     pub sl_max_ref_age_ms: i64,
     pub sl_max_spot_age_ms: i64,
     pub sl_assets: Option<Vec<String>>,
+    /// The order of spot venues the move is measured on (`PK_EG_SL_VENUES`,
+    /// default `bn,kr,cb`): the first fresh at the anchor and now.
+    pub sl_venues: Vec<usize>,
+    /// Live (`PK_EG_SL_LIVE=yes`, needs `PK_EG_KG_LIVE=yes`, never hedged):
+    /// real FAK entries through the kg order path, sold at `exit_ms` like the
+    /// kg rule's, with caps of their own: `sl_trade_usd` a trade,
+    /// `sl_max_open_cost_usd` open, a −`sl_day_loss_usd` day.
+    pub sl_live: bool,
+    pub sl_trade_usd: f64,
+    pub sl_max_open_cost_usd: f64,
+    pub sl_day_loss_usd: f64,
     /// `PK_EG_KG_SEND=fast`: live entries go out on pk-exec's `FastSender`
     /// (warm HTTP/1.1 connections, the request built in full and written on
     /// the calling thread); `h2` (the default): the shared HTTP/2 client.
@@ -384,6 +398,24 @@ impl Config {
                 sl_min_shift: e.num("PK_EG_SL_MIN_SHIFT", 0.02)?,
                 sl_max_ref_age_ms: e.int("PK_EG_SL_MAX_REF_AGE_MS", 5_000)?,
                 sl_max_spot_age_ms: e.int("PK_EG_SL_MAX_SPOT_AGE_MS", 1_000)?,
+                sl_venues: {
+                    let raw = e.or("PK_EG_SL_VENUES", "bn,kr,cb");
+                    let mut v = Vec::new();
+                    for name in raw.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()) {
+                        let j = crate::engine::SPOT_VENUES
+                            .iter()
+                            .position(|x| *x == name)
+                            .ok_or_else(|| anyhow::anyhow!("PK_EG_SL_VENUES: {name} is not cb, bn or kr"))?;
+                        if !v.contains(&j) {
+                            v.push(j);
+                        }
+                    }
+                    v
+                },
+                sl_live: matches!(e.or("PK_EG_SL_LIVE", "no").to_lowercase().as_str(), "yes" | "true" | "1" | "on"),
+                sl_trade_usd: e.num("PK_EG_SL_TRADE_USD", 5.0)?,
+                sl_max_open_cost_usd: e.num("PK_EG_SL_MAX_OPEN_COST_USD", 25.0)?,
+                sl_day_loss_usd: e.num("PK_EG_SL_DAY_LOSS_USD", 10.0)?,
                 sl_assets: e
                     .get("PK_EG_SL_ASSETS")
                     .map(|v| v.split(',').map(|a| a.trim().to_uppercase()).filter(|a| !a.is_empty()).collect::<Vec<_>>())
@@ -412,6 +444,8 @@ impl Config {
             spot: !matches!(e.or("PK_EG_SPOT", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
             coinbase_ws_url: e.or("COINBASE_WS_URL", "wss://ws-feed.exchange.coinbase.com"),
             binance_ws_url: e.or("BINANCE_WS_URL", "wss://stream.binance.com:9443/ws"),
+            kraken_ws_url: e.or("KRAKEN_WS_URL", "wss://ws.kraken.com/v2"),
+            kraken: !matches!(e.or("PK_EG_KRAKEN", "yes").to_lowercase().as_str(), "no" | "false" | "0" | "off"),
             kalshi_rest_url: e.or("KALSHI_REST_URL", "https://api.elections.kalshi.com/trade-api/v2"),
             paper_latency_ms: e.int("PK_EG_PAPER_LATENCY_MS", 250)?,
             max_open_cost_usd: e.num("PK_EG_MAX_OPEN_COST_USD", 50.0)?,
@@ -464,6 +498,15 @@ impl Config {
         if c.kg.on {
             anyhow::ensure!(c.kalshi_key_id.is_some() && c.kalshi_key_path.is_some(), "PK_EG_KG=yes needs a Kalshi key (or set it to no)");
             anyhow::ensure!(0.0 < c.kg.sl_min_shift && c.kg.sl_min_shift <= 0.5, "PK_EG_SL_MIN_SHIFT must be in (0, 0.5]");
+            anyhow::ensure!(!c.kg.sl_venues.is_empty(), "PK_EG_SL_VENUES names no venue");
+            if c.kg.sl_live {
+                anyhow::ensure!(c.kg.live && c.kg.sl_on, "PK_EG_SL_LIVE=yes needs PK_EG_KG_LIVE=yes and PK_EG_SL on");
+                anyhow::ensure!(!c.kg.hedge, "PK_EG_SL_LIVE=yes is unhedged: needs PK_EG_KG_HEDGE=no");
+                anyhow::ensure!(
+                    c.kg.sl_trade_usd > 0.0 && c.kg.sl_max_open_cost_usd >= c.kg.sl_trade_usd && c.kg.sl_day_loss_usd > 0.0,
+                    "need 0 < PK_EG_SL_TRADE_USD ≤ PK_EG_SL_MAX_OPEN_COST_USD and PK_EG_SL_DAY_LOSS_USD > 0"
+                );
+            }
             anyhow::ensure!(
                 (1..=60_000).contains(&c.kg.sl_max_ref_age_ms) && (1..=60_000).contains(&c.kg.sl_max_spot_age_ms),
                 "PK_EG_SL_MAX_REF_AGE_MS and PK_EG_SL_MAX_SPOT_AGE_MS must be in 1..=60000"
@@ -622,6 +665,38 @@ mod tests {
         for bad in [("PK_EG_SL_MIN_SHIFT", "0"), ("PK_EG_SL_MIN_SHIFT", "0.6"), ("PK_EG_SL_MAX_REF_AGE_MS", "0")] {
             let mut v = key.to_vec();
             v.push(bad);
+            assert!(Config::from_vars(vars(&v)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_live_spot_lead_needs_kg_live_unhedged_and_reads_its_caps() {
+        let live = [("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"), ("PK_EG_KG", "yes"),
+                    ("PK_EG_KG_LIVE", "yes"), ("PK_EG_KG_LIVE_CONFIRM", "yes"), ("POLY_PRIVATE_KEY", "0xabc"),
+                    ("POLY_FUNDER", "0xdef"), ("POLY_SIGNATURE_TYPE", "3"), ("PK_EG_KG_HEDGE", "no"),
+                    ("PK_EG_KG_LIVE_EXIT", "yes")];
+        let c = Config::from_vars(vars(&live)).unwrap();
+        assert!(!c.kg.sl_live, "off by default");
+        assert_eq!(c.kg.sl_venues, [1, 2, 0], "bn, kr, cb");
+        assert!(c.kraken && c.kraken_ws_url.contains("kraken"));
+        let mut v = live.to_vec();
+        v.extend([("PK_EG_SL_LIVE", "yes"), ("PK_EG_SL_TRADE_USD", "4"), ("PK_EG_SL_MAX_OPEN_COST_USD", "12"),
+                  ("PK_EG_SL_DAY_LOSS_USD", "6"), ("PK_EG_SL_VENUES", "kr, cb")]);
+        let c = Config::from_vars(vars(&v)).unwrap();
+        assert!(c.kg.sl_live);
+        assert_eq!((c.kg.sl_trade_usd, c.kg.sl_max_open_cost_usd, c.kg.sl_day_loss_usd), (4.0, 12.0, 6.0));
+        assert_eq!(c.kg.sl_venues, [2, 0]);
+        // Needs kg live; refused hedged; caps must make sense; venues must exist.
+        let key = [("KALSHI_API_KEY_ID", "kid"), ("KALSHI_PRIVATE_KEY_PATH", "/k.pem"), ("PK_EG_KG", "yes"), ("PK_EG_SL_LIVE", "yes")];
+        assert!(Config::from_vars(vars(&key)).is_err());
+        for bad in [("PK_EG_KG_HEDGE", "yes"), ("PK_EG_SL_MAX_OPEN_COST_USD", "1"), ("PK_EG_SL_VENUES", "ftx")] {
+            let mut v = live.to_vec();
+            v.push(("PK_EG_SL_LIVE", "yes"));
+            v.retain(|(k, _)| *k != bad.0);
+            v.push(bad);
+            if bad.0 == "PK_EG_KG_HEDGE" {
+                v.extend([("KALSHI_TRADE_KEY_ID", "tk"), ("KALSHI_TRADE_KEY_PATH", "/t.pem")]);
+            }
             assert!(Config::from_vars(vars(&v)).is_err(), "{bad:?}");
         }
     }

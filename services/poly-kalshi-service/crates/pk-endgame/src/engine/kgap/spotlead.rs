@@ -26,8 +26,11 @@
 use super::*;
 use crate::model::fair_from;
 
-/// The variant name of the spot-lead shadow's orders and positions.
+/// The variant name of the spot-lead shadow's (paper) orders and positions.
 pub(in crate::engine) const SPOT_LEAD: &str = "sl";
+/// The variant name of the live spot-lead orders and positions
+/// (`PK_EG_SL_LIVE=yes`): journaled as `sl_*` with `mode`/`live` set.
+pub(in crate::engine) const SL_LIVE: &str = "slL";
 
 impl Engine {
     /// Evaluates the spot-lead shadow rule on asset `i`'s live window (after a spot frame).
@@ -64,12 +67,20 @@ impl Engine {
             return gate(self, "no_kalshi");
         };
         let (at, s_ref) = anchor;
-        // One venue for the move: Binance when fresh at the anchor and now, else Coinbase.
+        // One venue for the move: the first of PK_EG_SL_VENUES fresh at the anchor and now.
         let fresh_now = |j: usize| {
             let s = &self.spot[i][j];
             s.last_ns > 0 && t_ns - s.last_ns <= kg.sl_max_spot_age_ms * 1_000_000
         };
-        let Some(j) = [1usize, 0].into_iter().find(|&j| at[j] > 0.0 && fresh_now(j)) else {
+        // Every venue's move since the anchor (journaled: which venue moved first).
+        let moves: serde_json::Map<String, Value> = (0..NV)
+            .filter(|&j| at[j] > 0.0 && fresh_now(j))
+            .map(|j| {
+                let s = &self.spot[i][j];
+                (SPOT_VENUES[j].to_owned(), json!({"bp": r4((s.mid / at[j]).ln() * 1e4), "age_ms": (t_ns - s.last_ns) / 1_000_000}))
+            })
+            .collect();
+        let Some(j) = kg.sl_venues.iter().copied().find(|&j| at[j] > 0.0 && fresh_now(j)) else {
             return gate(self, "no_spot_ref");
         };
         if !(s_ref > 0.0) {
@@ -145,6 +156,42 @@ impl Engine {
         let id = self.p.next_kg_id;
         self.dirty = true;
         let asset = self.cfg.assets.get(i).cloned().unwrap_or_default();
+        // Live: its own caps and halt, $ sized, never hedged; the paper twin below either way.
+        let mut live = json!({"sent": false});
+        if kg.live && kg.sl_live {
+            let why = if self.sl_halted(t_ns) {
+                Some("sl_halted")
+            } else {
+                let n = floor2(kg.sl_trade_usd / limit);
+                if n < 5.0 - 1e-9 {
+                    Some("size_min")
+                } else if self.sl_open_cost() + limit * n > kg.sl_max_open_cost_usd + 1e-9 {
+                    Some("max_open_cost")
+                } else {
+                    live = json!({"sent": true, "shares": n});
+                    None
+                }
+            };
+            if let Some(w) = why {
+                live = json!({"sent": false, "why": w});
+            }
+        }
+        if let Some(n) = live["shares"].as_f64() {
+            let order = KgOrder {
+                id,
+                asset: i,
+                open,
+                up,
+                token: token.clone(),
+                limit,
+                shares: n,
+                edge,
+                decision_ns: t_ns,
+                fill_at_ns: t_ns + fill_delay_ns,
+                variant: SL_LIVE,
+            };
+            self.kg_send(order, asset.clone(), ask);
+        }
         self.record(
             t_ns,
             "sl_decision",
@@ -154,7 +201,7 @@ impl Engine {
                    "k_bid": r4(kq.bid), "k_ask": r4(kq.ask), "k_mid": r4(kq.mid), "p0": r6(p0), "p1": r6(p1),
                    "shift": r6(shift), "fair": r6(fair), "ask": ask, "bid": bid, "fee": r6(fee), "edge": r6(edge),
                    "kg_edge_now": r6(kg_edge_now), "limit": r4(limit), "shares": shares, "sigma": sigma,
-                   "epoch": self.cfg.epoch, "variant": SPOT_LEAD}),
+                   "moves": moves, "live": live, "epoch": self.cfg.epoch, "variant": SPOT_LEAD}),
         );
         self.kg_pending.push(KgOrder {
             id,
